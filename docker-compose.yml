@@ -8,6 +8,10 @@ services:
     environment:
       - BOT_TOKEN=${BOT_TOKEN}
       - FLAT_API_TOKEN=${FLAT_API_TOKEN}
+      # Каналы для проверки подписки (через запятую)
+      - BOT_CHANNELS=${BOT_CHANNELS}
+      # Стартовые админы (id и/или @username через запятую), дальше добавляются командой /addadmin
+      - BOT_ADMINS=${BOT_ADMINS}
       # Стучимся напрямую в peeps-postgres по имени контейнера
       - DB_URL=jdbc:postgresql://peeps-postgres:5432/party_db
       - DB_USERNAME=${DB_USERNAME}

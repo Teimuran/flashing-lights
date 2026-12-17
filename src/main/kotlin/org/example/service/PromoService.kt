@@ -20,6 +20,16 @@ class PromoService(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    fun activeEvent(): EventEntity =
+        eventRepository.findFirstByIsActiveTrueOrderByIdDesc()
+            ?: throw IllegalStateException("Сейчас нет активных вечеринок с акциями!")
+
+    /** Получал ли юзер когда-нибудь бесплатный билет (на любой ивент). */
+    fun hasEverClaimed(telegramId: Long): Boolean = claimRepository.existsByTelegramId(telegramId)
+
+    /**
+     * Бесплатный билет для новичка (первый раз в боте) на активный ивент.
+     */
     @Transactional
     fun claimTicketForActiveEvent(
         telegramId: Long,
@@ -27,8 +37,7 @@ class PromoService(
         username: String?,
         firstName: String
     ): Pair<String, EventEntity> {
-        val event = eventRepository.findFirstByIsActiveTrueOrderByIdDesc()
-            ?: throw IllegalStateException("Сейчас нет активных вечеринок с акциями!")
+        val event = activeEvent()
 
         val normalizedPhone = phone.replace(Regex("[^0-9]"), "")
 
@@ -52,9 +61,36 @@ class PromoService(
             throw IllegalStateException("На этот номер уже был получен билет на данную тусовку!")
         }
 
-        log.info("Создаем персональный инвайт во FLAT для юзера $telegramId ($firstName)...")
+        val ticketUrl = issueTicket(
+            event = event,
+            telegramId = telegramId,
+            username = username,
+            firstName = firstName,
+            phone = normalizedPhone,
+            source = "FREE"
+        )
+        return Pair(ticketUrl, event)
+    }
 
-        val title = username?.let { "@$it ($firstName)" } ?: "$firstName ($normalizedPhone)"
+    /**
+     * Создаёт персональный инвайт во FLAT и сохраняет билет.
+     * Используется и для новичков (FREE), и для победителей розыгрыша (RAFFLE).
+     */
+    @Transactional
+    fun issueTicket(
+        event: EventEntity,
+        telegramId: Long,
+        username: String?,
+        firstName: String,
+        phone: String?,
+        source: String
+    ): String {
+        log.info("Создаем персональный инвайт [$source] во FLAT для юзера $telegramId ($firstName)...")
+
+        val title = username?.let { "@$it ($firstName)" }
+            ?: phone?.let { "$firstName ($it)" }
+            ?: firstName
+
         val response = flatClient.createInvite(
             listId = event.flatListId,
             body = CreateInviteRequest(
@@ -82,13 +118,14 @@ class PromoService(
             PromoClaimEntity(
                 event = event,
                 telegramId = telegramId,
-                phone = normalizedPhone,
+                phone = phone,
                 username = username,
-                promoCode = ticketUrl
+                promoCode = ticketUrl,
+                source = source
             )
         )
 
         log.info("Инвайт успешно создан: $ticketUrl")
-        return Pair(ticketUrl, event)
+        return ticketUrl
     }
 }

@@ -23,8 +23,14 @@ logging:
 bot:
   token: ${BOT_TOKEN}
   username: "flashingligths_bot"
-  channel-username: "@flashinglightskrsk"
-  channel-url: "https://t.me/flashinglightskrsk"
+  # Каналы, подписку на которые проверяем (через запятую). Первый — основной (туда постим итоги розыгрыша).
+  channels: ${BOT_CHANNELS:@flashinglightskrsk,@pioneai}
+  # Админы (проверяющие скрины): numeric id и/или @username, через запятую. Дальше — /addadmin.
+  admins: ${BOT_ADMINS:@zxcsamuraii337,@qioneai}
+
+raffle:
+  # Постить список победителей в канал после розыгрыша
+  announce-in-channel: true
 
 flat:
   api:
