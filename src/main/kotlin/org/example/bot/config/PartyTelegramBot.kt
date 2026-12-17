@@ -128,7 +128,8 @@ class PartyTelegramBot(
         }
 
         val existing = raffleService.findEntry(event.id!!, userId)
-        if (existing != null) {
+        // терминальные статусы показываем как есть; после отказа даём участвовать заново
+        if (existing != null && existing.status != RaffleStatus.REJECTED) {
             sendRaffleStatus(chatId, existing)
             return
         }
@@ -188,7 +189,8 @@ class PartyTelegramBot(
         }
 
         val existing = raffleService.findEntry(event.id!!, userId)
-        if (existing != null) {
+        // отклонённую заявку можно подать заново; остальные статусы просто показываем
+        if (existing != null && existing.status != RaffleStatus.REJECTED) {
             sendRaffleStatus(chatId, existing)
             return
         }
@@ -199,15 +201,17 @@ class PartyTelegramBot(
             return
         }
 
+        val header = if (existing != null) {
+            "Прошлая заявка была отклонена — можно попробовать снова 👇\n\n"
+        } else {
+            "Отлично, ты подписан ✅\n\n"
+        }
+
         sendMessage(
             chatId,
-            """
-            Отлично, ты подписан ✅
-
-            Теперь сделай репост афиши в сторис или посте Instagram и отправь нам сюда *скриншот* подтверждения 📸
-
-            Просто отправь фото в этот чат.
-            """.trimIndent()
+            header +
+                    "Сделай репост афиши в сторис или посте Instagram и отправь нам сюда скриншот подтверждения 📸\n\n" +
+                    "Просто отправь фото в этот чат."
         )
     }
 
@@ -600,7 +604,7 @@ class PartyTelegramBot(
                     "🎉 Поздравляем, ты в списке победителей! Билет уже отправлен выше."
                 else
                     "✅ Ты в списке участников розыгрыша. Победителей объявим перед тусовкой!"
-            RaffleStatus.REJECTED -> "😔 Твоя заявка была отклонена. Хочешь попробовать снова? /join"
+            RaffleStatus.REJECTED -> "😔 Твоя заявка была отклонена. Хочешь попробовать снова — жми /join и пришли новый скрин 📸"
         }
         sendMessage(chatId, text)
     }
