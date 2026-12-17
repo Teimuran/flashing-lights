@@ -36,13 +36,13 @@ class RaffleEntryEntity(
     val telegramId: Long,
 
     @Column(name = "username")
-    val username: String? = null,
+    var username: String? = null,
 
     @Column(name = "first_name")
-    val firstName: String? = null,
+    var firstName: String? = null,
 
     @Column(name = "screenshot_file_id", nullable = false, length = 512)
-    val screenshotFileId: String,
+    var screenshotFileId: String,
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)

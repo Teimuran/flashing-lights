@@ -31,6 +31,7 @@ class RaffleService(
     fun findEntry(eventId: Long, telegramId: Long): RaffleEntryEntity? =
         raffleEntryRepository.findByEventIdAndTelegramId(eventId, telegramId)
 
+    @Transactional
     fun submitEntry(
         event: EventEntity,
         telegramId: Long,
@@ -38,9 +39,24 @@ class RaffleService(
         firstName: String?,
         screenshotFileId: String
     ): RaffleEntryEntity {
-        if (raffleEntryRepository.existsByEventIdAndTelegramId(event.id!!, telegramId)) {
-            throw IllegalStateException("Ты уже участвуешь в розыгрыше 👌")
+        val existing = raffleEntryRepository.findByEventIdAndTelegramId(event.id!!, telegramId)
+
+        if (existing != null) {
+            // переподача разрешена только после отказа; иначе юзер уже в игре
+            if (existing.status != RaffleStatus.REJECTED) {
+                throw IllegalStateException("Ты уже участвуешь в розыгрыше 👌")
+            }
+            existing.screenshotFileId = screenshotFileId
+            existing.username = username
+            existing.firstName = firstName
+            existing.status = RaffleStatus.PENDING
+            existing.isWinner = false
+            existing.reviewedBy = null
+            existing.reviewedAt = null
+            log.info("Повторная заявка на розыгрыш ивента #${event.id} от $telegramId (после отказа)")
+            return raffleEntryRepository.save(existing)
         }
+
         return raffleEntryRepository.save(
             RaffleEntryEntity(
                 event = event,
