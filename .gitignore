@@ -43,3 +43,10 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### Персональные данные / выгрузки — НЕ коммитить (репозиторий публичный) ###
+known_users.csv
+known_users.sql
+seed_*.sql
+flat_*.json
+flat_*.csv

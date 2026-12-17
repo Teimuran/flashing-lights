@@ -32,6 +32,10 @@ raffle:
   # Постить список победителей в канал после розыгрыша
   announce-in-channel: true
 
+seed:
+  # Путь к CSV с "известными" юзерами для восстановления (PII, ВНЕ репозитория). Пусто = не импортировать.
+  known-users-csv: ${KNOWN_USERS_CSV:}
+
 flat:
   api:
     base-url: "https://flat.audio/api"

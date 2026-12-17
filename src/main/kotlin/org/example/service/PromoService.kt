@@ -16,7 +16,8 @@ class PromoService(
     private val flatClient: FlatPromoClient,
     private val claimRepository: PromoClaimRepository,
     private val eventRepository: EventRepository,
-    private val eventStateService: EventStateService
+    private val eventStateService: EventStateService,
+    private val knownUserService: KnownUserService
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -24,8 +25,22 @@ class PromoService(
         eventRepository.findFirstByIsActiveTrueOrderByIdDesc()
             ?: throw IllegalStateException("Сейчас нет активных вечеринок с акциями!")
 
-    /** Получал ли юзер когда-нибудь бесплатный билет (на любой ивент). */
-    fun hasEverClaimed(telegramId: Long): Boolean = claimRepository.existsByTelegramId(telegramId)
+    /**
+     * Получал ли юзер когда-нибудь бесплатную проходку (на любой ивент).
+     * Матчим по telegram_id ИЛИ username ИЛИ телефону — чтобы восстановленные из FLAT
+     * (у которых нет числового tg-id) тоже шли в розыгрыш, а не получали вторую фришку.
+     */
+    fun hasEverClaimed(telegramId: Long, username: String? = null, phone: String? = null): Boolean {
+        if (claimRepository.existsByTelegramId(telegramId)) return true
+
+        val u = username?.trim()?.removePrefix("@")?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (u != null && claimRepository.existsByUsernameIgnoreCase(u)) return true
+
+        val p = phone?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+        if (p != null && claimRepository.existsByPhone(p)) return true
+
+        return knownUserService.isKnown(telegramId, u, p)
+    }
 
     /**
      * Бесплатный билет для новичка (первый раз в боте) на активный ивент.
