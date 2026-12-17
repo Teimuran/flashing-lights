@@ -7,4 +7,5 @@ import org.springframework.stereotype.Repository
 @Repository
 interface EventRepository : JpaRepository<EventEntity, Long> {
     fun findFirstByIsActiveTrueOrderByIdDesc(): EventEntity?
+    fun findByIsActiveTrue(): List<EventEntity>
 }

@@ -25,14 +25,17 @@ class PromoClaimEntity(
     @Column(name = "telegram_id", nullable = false)
     val telegramId: Long,
 
-    @Column(name = "phone", nullable = false)
-    val phone: String,
+    @Column(name = "phone")
+    val phone: String? = null,
 
     @Column(name = "username")
     val username: String? = null,
 
     @Column(name = "promo_code", nullable = false)
     val promoCode: String,
+
+    @Column(name = "source")
+    val source: String? = null,
 
     @Column(name = "created_at", nullable = false)
     val createdAt: Instant = Instant.now()

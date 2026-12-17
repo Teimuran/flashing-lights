@@ -1,15 +1,24 @@
 package org.example.bot
 
+import org.example.entity.EventEntity
+import org.example.entity.RaffleEntryEntity
+import org.example.entity.RaffleStatus
+import org.example.service.AdminService
 import org.example.service.PromoService
+import org.example.service.RaffleService
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.core.io.ClassPathResource
 import org.springframework.stereotype.Component
 import org.telegram.telegrambots.bots.TelegramLongPollingBot
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery
 import org.telegram.telegrambots.meta.api.methods.groupadministration.GetChatMember
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage
 import org.telegram.telegrambots.meta.api.methods.send.SendPhoto
+import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageCaption
+import org.telegram.telegrambots.meta.api.objects.CallbackQuery
 import org.telegram.telegrambots.meta.api.objects.InputFile
+import org.telegram.telegrambots.meta.api.objects.Message
 import org.telegram.telegrambots.meta.api.objects.Update
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup
@@ -21,64 +30,501 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.Keyboard
 class PartyTelegramBot(
     @Value("\${bot.token}") botToken: String,
     @Value("\${bot.username}") private val botName: String,
-    @Value("\${bot.channel-username}") private val channelUsername: String,
-    @Value("\${bot.channel-url}") private val channelUrl: String,
-    private val promoService: PromoService
+    @Value("\${bot.channels}") private val channelsRaw: String,
+    @Value("\${raffle.announce-in-channel:true}") private val announceInChannel: Boolean,
+    private val promoService: PromoService,
+    private val adminService: AdminService,
+    private val raffleService: RaffleService
 ) : TelegramLongPollingBot(botToken) {
 
     private val log = LoggerFactory.getLogger(javaClass)
 
+    /** Каналы, подписку на которые проверяем. Первый — основной (туда постим итоги розыгрыша). */
+    private val channels: List<String> = channelsRaw
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { if (it.startsWith("@")) it else "@$it" }
+
     override fun getBotUsername(): String = botName
 
     override fun onUpdateReceived(update: Update) {
-        if (!update.hasMessage()) return
-        val message = update.message
-        val chatId = message.chatId.toString()
-        val userId = message.from.id
+        try {
+            when {
+                update.hasCallbackQuery() -> handleCallback(update.callbackQuery)
+                update.hasMessage() -> handleMessage(update.message)
+            }
+        } catch (e: Exception) {
+            log.error("Ошибка обработки апдейта", e)
+        }
+    }
 
-        if (message.hasText() && message.text.startsWith("/start")) {
-            sendWelcomeWithPoster(chatId)
+    // ------------------------------------------------------------------
+    // Входящие сообщения
+    // ------------------------------------------------------------------
+
+    private fun handleMessage(message: Message) {
+        val from = message.from ?: return
+        val chatId = message.chatId.toString()
+        val userId = from.id
+        adminService.touch(userId, from.userName)
+
+        if (message.hasText()) {
+            val text = message.text.trim()
+            if (text.startsWith("/")) {
+                handleCommand(chatId, userId, from.userName, text)
+            } else {
+                sendMessage(chatId, "Отправь /start, чтобы начать 👋")
+            }
             return
         }
 
         if (message.hasContact()) {
-            val contact = message.contact
+            handleContact(
+                chatId = chatId,
+                userId = userId,
+                username = from.userName,
+                firstName = from.firstName ?: "Гость",
+                phoneNumber = message.contact.phoneNumber,
+                contactUserId = message.contact.userId
+            )
+            return
+        }
 
-            if (contact.userId != userId) {
-                sendMessage(chatId, "⚠️ Отправь свой собственный номер телефона с помощью кнопки внизу.")
-                return
-            }
-
-            if (!checkChannelSubscription(userId)) {
-                sendSubscribeRequired(chatId)
-                return
-            }
-
-            try {
-                val (ticketUrl, event) = promoService.claimTicketForActiveEvent(
-                    telegramId = userId,
-                    phone = contact.phoneNumber,
-                    username = message.from.userName,
-                    firstName = message.from.firstName ?: "Гость"
-                )
-                sendSuccess(chatId, ticketUrl, event.name)
-            } catch (e: Exception) {
-                log.error("Ошибка при выдаче билета для юзера $userId", e)
-                sendMessage(chatId, "❌ ${e.message ?: "Произошла ошибка, попробуй позже."}")
-            }
+        if (message.hasPhoto()) {
+            handleRaffleScreenshot(chatId, userId, from.userName, from.firstName, message)
+            return
         }
     }
 
-    private fun checkChannelSubscription(userId: Long): Boolean {
-        return try {
-            val member = execute(GetChatMember(channelUsername, userId))
-            val status = member.status
-            status in listOf("member", "creator", "administrator")
+    private fun handleCommand(chatId: String, userId: Long, username: String?, text: String) {
+        val command = text.substringBefore(" ").substringBefore("@").lowercase()
+        val rest = text.substringAfter(" ", "").trim()
+
+        when (command) {
+            "/start" -> handleStart(chatId, userId)
+            "/help" -> sendHelp(chatId, userId, username)
+            "/join" -> startRaffleJoin(chatId, userId)
+            "/addadmin" -> requireAdmin(chatId, userId, username) { adminAddAdmin(chatId, userId, rest) }
+            "/admins" -> requireAdmin(chatId, userId, username) { adminList(chatId) }
+            "/newevent" -> requireAdmin(chatId, userId, username) { adminNewEvent(chatId, rest) }
+            "/events" -> requireAdmin(chatId, userId, username) { adminListEvents(chatId) }
+            "/draw" -> requireAdmin(chatId, userId, username) { adminDraw(chatId, rest) }
+            else -> sendMessage(chatId, "Неизвестная команда. Смотри /help")
+        }
+    }
+
+    /** /start: новичок -> бесплатный билет, уже был -> розыгрыш. */
+    private fun handleStart(chatId: String, userId: Long) {
+        if (!promoService.hasEverClaimed(userId)) {
+            sendWelcomeWithPoster(chatId)
+            return
+        }
+
+        val event = raffleService.activeEventOrNull()
+        if (event == null) {
+            sendMessage(chatId, "Сейчас активных тусовок нет, заглядывай позже 🙌")
+            return
+        }
+
+        val existing = raffleService.findEntry(event.id!!, userId)
+        if (existing != null) {
+            sendRaffleStatus(chatId, existing)
+            return
+        }
+
+        sendRaffleInvite(chatId, event)
+    }
+
+    private fun handleContact(
+        chatId: String,
+        userId: Long,
+        username: String?,
+        firstName: String,
+        phoneNumber: String,
+        contactUserId: Long?
+    ) {
+        if (contactUserId != null && contactUserId != userId) {
+            sendMessage(chatId, "⚠️ Отправь свой собственный номер телефона с помощью кнопки внизу.")
+            return
+        }
+
+        // Бесплатный билет — только один раз в жизни (по telegram_id)
+        if (promoService.hasEverClaimed(userId)) {
+            sendMessage(chatId, "Ты уже получал бесплатную проходку — она даётся только раз 🙂\nНо есть розыгрыш 👇")
+            handleStart(chatId, userId)
+            return
+        }
+
+        val missingChannels = missingSubscriptions(userId)
+        if (missingChannels.isNotEmpty()) {
+            sendSubscribeRequired(chatId, missingChannels)
+            return
+        }
+
+        try {
+            val (ticketUrl, event) = promoService.claimTicketForActiveEvent(
+                telegramId = userId,
+                phone = phoneNumber,
+                username = username,
+                firstName = firstName
+            )
+            sendSuccess(chatId, ticketUrl, event.name)
         } catch (e: Exception) {
-            log.error("Не удалось проверить подписку юзера $userId на канал $channelUsername: ${e.message}")
-            true
+            log.error("Ошибка при выдаче билета для юзера $userId", e)
+            sendMessage(chatId, "❌ ${e.message ?: "Произошла ошибка, попробуй позже."}")
         }
     }
+
+    // ------------------------------------------------------------------
+    // Розыгрыш
+    // ------------------------------------------------------------------
+
+    private fun startRaffleJoin(chatId: String, userId: Long) {
+        val event = raffleService.activeEventOrNull()
+        if (event == null) {
+            sendMessage(chatId, "Сейчас нет активного розыгрыша 🤷")
+            return
+        }
+
+        val existing = raffleService.findEntry(event.id!!, userId)
+        if (existing != null) {
+            sendRaffleStatus(chatId, existing)
+            return
+        }
+
+        val missingChannels = missingSubscriptions(userId)
+        if (missingChannels.isNotEmpty()) {
+            sendSubscribeRequired(chatId, missingChannels)
+            return
+        }
+
+        sendMessage(
+            chatId,
+            """
+            Отлично, ты подписан ✅
+
+            Теперь сделай репост афиши в сторис или посте Instagram и отправь нам сюда *скриншот* подтверждения 📸
+
+            Просто отправь фото в этот чат.
+            """.trimIndent()
+        )
+    }
+
+    private fun handleRaffleScreenshot(
+        chatId: String,
+        userId: Long,
+        username: String?,
+        firstName: String?,
+        message: Message
+    ) {
+        val event = raffleService.activeEventOrNull()
+        if (event == null) {
+            sendMessage(chatId, "Сейчас нет активного розыгрыша 🤷")
+            return
+        }
+
+        val missingChannels = missingSubscriptions(userId)
+        if (missingChannels.isNotEmpty()) {
+            sendSubscribeRequired(chatId, missingChannels)
+            return
+        }
+
+        val fileId = message.photo.lastOrNull()?.fileId
+        if (fileId == null) {
+            sendMessage(chatId, "Не смог прочитать картинку, попробуй ещё раз.")
+            return
+        }
+
+        val entry = try {
+            raffleService.submitEntry(event, userId, username, firstName, fileId)
+        } catch (e: IllegalStateException) {
+            sendMessage(chatId, "⚠️ ${e.message}")
+            return
+        }
+
+        sendMessage(chatId, "✅ Скрин отправлен на проверку! Как только админ одобрит — ты в списке участников розыгрыша.")
+        notifyAdminsAboutEntry(entry, event)
+    }
+
+    private fun notifyAdminsAboutEntry(entry: RaffleEntryEntity, event: EventEntity) {
+        val caption = buildString {
+            appendLine("🎟 Новая заявка на розыгрыш #${entry.id}")
+            appendLine("Событие: «${event.name}»")
+            appendLine("👤 ${entry.firstName ?: "Гость"}${entry.username?.let { " (@$it)" } ?: ""}")
+            append("🆔 ${entry.telegramId}")
+        }
+
+        val keyboard = InlineKeyboardMarkup(
+            listOf(
+                listOf(
+                    InlineKeyboardButton("✅ Принять").apply { callbackData = "${CB_PREFIX}approve:${entry.id}" },
+                    InlineKeyboardButton("❌ Отклонить").apply { callbackData = "${CB_PREFIX}reject:${entry.id}" }
+                )
+            )
+        )
+
+        val admins = adminService.listIds()
+        if (admins.isEmpty()) {
+            log.warn("Админов нет — заявка #${entry.id} никому не отправлена")
+        }
+        admins.forEach { adminId ->
+            try {
+                execute(
+                    SendPhoto().apply {
+                        this.chatId = adminId.toString()
+                        this.photo = InputFile(entry.screenshotFileId)
+                        this.caption = caption
+                        this.replyMarkup = keyboard
+                    }
+                )
+            } catch (e: Exception) {
+                log.error("Не смог отправить заявку #${entry.id} админу $adminId: ${e.message}")
+            }
+        }
+    }
+
+    private fun handleCallback(cb: CallbackQuery) {
+        val data = cb.data ?: return
+        val userId = cb.from.id
+        adminService.touch(userId, cb.from.userName)
+
+        when {
+            data == CB_JOIN -> {
+                answerCallback(cb.id, null)
+                startRaffleJoin(cb.from.id.toString(), userId)
+            }
+
+            data.startsWith(CB_PREFIX) -> {
+                if (!adminService.isAdmin(userId, cb.from.userName)) {
+                    answerCallback(cb.id, "⛔ Нет доступа")
+                    return
+                }
+                val approve = data.startsWith("${CB_PREFIX}approve:")
+                val entryId = data.substringAfterLast(":").toLongOrNull()
+                if (entryId == null) {
+                    answerCallback(cb.id, "Некорректная заявка")
+                    return
+                }
+                reviewEntry(cb, entryId, userId, approve)
+            }
+
+            else -> answerCallback(cb.id, null)
+        }
+    }
+
+    private fun reviewEntry(cb: CallbackQuery, entryId: Long, adminId: Long, approve: Boolean) {
+        val entry = try {
+            raffleService.review(entryId, adminId, approve)
+        } catch (e: Exception) {
+            answerCallback(cb.id, "Заявка не найдена")
+            return
+        }
+
+        answerCallback(cb.id, if (approve) "Принято ✅" else "Отклонено ❌")
+
+        val msg = cb.message as? Message
+        if (msg != null) {
+            val base = msg.caption ?: "Заявка #$entryId"
+            val verdict = if (approve) "✅ ПРИНЯТА в участники" else "❌ ОТКЛОНЕНА"
+            try {
+                execute(
+                    EditMessageCaption().apply {
+                        this.chatId = msg.chatId.toString()
+                        this.messageId = msg.messageId
+                        this.caption = "$base\n\n$verdict (админ $adminId)"
+                        this.replyMarkup = InlineKeyboardMarkup(emptyList())
+                    }
+                )
+            } catch (e: Exception) {
+                log.warn("Не смог обновить сообщение заявки #$entryId: ${e.message}")
+            }
+        }
+
+        val userText = if (approve) {
+            "🎉 Твоя заявка одобрена! Ты в списке участников розыгрыша. Победителей объявим перед тусовкой — держим кулачки!"
+        } else {
+            "😔 К сожалению, заявка отклонена. Проверь, что скрин действительно подтверждает репост."
+        }
+        try {
+            sendMessage(entry.telegramId.toString(), userText)
+        } catch (e: Exception) {
+            log.warn("Не смог уведомить юзера ${entry.telegramId}: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Админ-команды
+    // ------------------------------------------------------------------
+
+    private inline fun requireAdmin(chatId: String, userId: Long, username: String?, action: () -> Unit) {
+        if (!adminService.isAdmin(userId, username)) {
+            sendMessage(chatId, "⛔ Команда только для админов.")
+            return
+        }
+        action()
+    }
+
+    private fun adminAddAdmin(chatId: String, adminId: Long, args: String) {
+        val raw = args.substringBefore(" ").trim()
+        if (raw.isEmpty()) {
+            sendMessage(chatId, "Формат: /addadmin <telegram_id | @username>")
+            return
+        }
+        val added = adminService.addAdmin(raw, adminId)
+        when (added) {
+            null -> sendMessage(chatId, "Не распознал. Укажи числовой id или @username: /addadmin 123456789 или /addadmin @nickname")
+            true -> sendMessage(chatId, "✅ Админ $raw добавлен.")
+            false -> sendMessage(chatId, "«$raw» уже в админах.")
+        }
+    }
+
+    private fun adminList(chatId: String) {
+        val entries = adminService.list()
+        if (entries.isEmpty()) {
+            sendMessage(chatId, "Админов нет.")
+            return
+        }
+        sendMessage(chatId, "👑 Админы (${entries.size}):\n" + entries.joinToString("\n"))
+    }
+
+    private fun adminListEvents(chatId: String) {
+        val events = raffleService.allEvents()
+        if (events.isEmpty()) {
+            sendMessage(chatId, "Ивентов нет. Добавь: /newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название>")
+            return
+        }
+        val text = events.joinToString("\n") { e ->
+            "#${e.id} «${e.name}» active=${e.isActive} flatEventId=${e.flatEventId} flatListId=${e.flatListId}"
+        }
+        sendMessage(chatId, text)
+    }
+
+    private fun adminNewEvent(chatId: String, args: String) {
+        val parts = args.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.size < 4) {
+            sendMessage(
+                chatId,
+                "Формат: /newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название>\n" +
+                        "Старые ивенты при этом выключаются (is_active=false), их билеты и история сохраняются."
+            )
+            return
+        }
+        val flatEventId = parts[0].toLongOrNull()
+        val flatPromocodeId = parts[1].toLongOrNull()
+        val flatListId = parts[2].toLongOrNull()
+        val name = parts.drop(3).joinToString(" ").trim()
+
+        if (flatEventId == null || flatPromocodeId == null || flatListId == null || name.isEmpty()) {
+            sendMessage(chatId, "Проверь числа в параметрах: /newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название>")
+            return
+        }
+
+        val event = raffleService.createNewEvent(name, flatEventId, flatPromocodeId, flatListId)
+        sendMessage(chatId, "✅ Новый активный ивент: «${event.name}» (id=${event.id}).\nСтарые ивенты деактивированы.")
+    }
+
+    private fun adminDraw(chatId: String, args: String) {
+        val count = args.substringBefore(" ").trim().toIntOrNull() ?: DEFAULT_WINNERS
+        if (count <= 0) {
+            sendMessage(chatId, "Укажи положительное число: /draw 5")
+            return
+        }
+
+        val event = raffleService.activeEventOrNull()
+        if (event == null) {
+            sendMessage(chatId, "Нет активного ивента 🤷")
+            return
+        }
+
+        val result = raffleService.draw(event, count)
+        if (result.winners.isEmpty()) {
+            sendMessage(chatId, "Одобренных заявок нет — роллить нечего.")
+            return
+        }
+
+        result.winners.forEach { winner ->
+            sendTicketToUser(winner.entry.telegramId, event.name, winner.ticketUrl)
+        }
+        result.losers.forEach { loser ->
+            try {
+                sendMessage(loser.telegramId.toString(), "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥")
+            } catch (e: Exception) {
+                log.warn("Не смог уведомить проигравшего ${loser.telegramId}: ${e.message}")
+            }
+        }
+
+        sendMessage(chatId, "🎲 Готово! Победителей: ${result.winners.size}, проигравших: ${result.losers.size}.")
+
+        if (announceInChannel) {
+            announceWinnersInChannel(event, result.winners)
+        }
+    }
+
+    private fun sendTicketToUser(telegramId: Long, eventName: String, ticketUrl: String) {
+        val text = "🎉 Поздравляем! Ты выиграл бесплатный билет на «$eventName»!\n\nЖми кнопку ниже — там твой билет с QR-кодом."
+        val button = InlineKeyboardButton("🎟 Открыть мой билет").apply { url = ticketUrl }
+        try {
+            execute(
+                SendMessage(telegramId.toString(), text).apply {
+                    replyMarkup = InlineKeyboardMarkup(listOf(listOf(button)))
+                }
+            )
+        } catch (e: Exception) {
+            log.warn("Не смог отправить билет юзеру $telegramId: ${e.message}")
+        }
+    }
+
+    private fun announceWinnersInChannel(event: EventEntity, winners: List<RaffleService.Winner>) {
+        val list = winners.mapIndexed { i, w ->
+            val who = w.entry.username?.let { "@$it" } ?: (w.entry.firstName ?: "гость")
+            "${i + 1}. $who"
+        }.joinToString("\n")
+
+        val text = "🎉 Розыгрыш на «${event.name}» завершён!\n\nБесплатные проходки получают:\n$list\n\nПоздравляем! 🔥"
+        try {
+            execute(SendMessage(announceChannel(), text))
+        } catch (e: Exception) {
+            log.warn("Не смог запостить в канал: ${e.message}")
+        }
+    }
+
+    private fun sendHelp(chatId: String, userId: Long, username: String?) {
+        val text = buildString {
+            appendLine("/start — главное меню")
+            appendLine("/join — участвовать в розыгрыше")
+            if (adminService.isAdmin(userId, username)) {
+                appendLine()
+                appendLine("👑 Админ-команды:")
+                appendLine("/addadmin <telegram_id | @username> — добавить админа")
+                appendLine("/admins — список админов")
+                appendLine("/newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название> — новый ивент")
+                appendLine("/events — список ивентов")
+                appendLine("/draw [N] — разыграть N билетов (по умолчанию $DEFAULT_WINNERS)")
+            }
+        }
+        sendMessage(chatId, text)
+    }
+
+    // ------------------------------------------------------------------
+    // Тексты и утилиты
+    // ------------------------------------------------------------------
+
+    private fun isSubscribed(userId: Long, channel: String): Boolean {
+        return try {
+            val member = execute(GetChatMember(channel, userId))
+            member.status in listOf("member", "creator", "administrator")
+        } catch (e: Exception) {
+            log.error("Не смог проверить подписку юзера $userId на канал $channel: ${e.message}")
+            true // fail-open, как раньше
+        }
+    }
+
+    /** Каналы из [channels], на которые юзер НЕ подписан. */
+    private fun missingSubscriptions(userId: Long): List<String> =
+        channels.filter { !isSubscribed(userId, it) }
+
+    private fun announceChannel(): String = channels.first()
 
     private fun sendWelcomeWithPoster(chatId: String) {
         val caption = """
@@ -87,8 +533,10 @@ class PartyTelegramBot(
             Мы дарим **бесплатную проходку** новичкам на тусовку *Flashing Lights*!
             
             📌 **Условия простые:**
-            1. Быть подписанным на наш канал
+            1. Быть подписанным на наши каналы
             2. Нажать кнопку ниже и подтвердить свой номер телефона
+            
+            ⚠️ Бесплатная проходка даётся один раз. Уже был у нас? Жми /join — участвуй в розыгрыше!
         """.trimIndent()
 
         val button = KeyboardButton("📱 Забрать бесплатный билет").apply {
@@ -122,25 +570,61 @@ class PartyTelegramBot(
         })
     }
 
-
-    private fun sendSubscribeRequired(chatId: String) {
+    private fun sendRaffleInvite(chatId: String, event: EventEntity) {
         val text = """
-            ⚠️ *Ты ещё не подписан на наш канал!*
-            
-            Бесплатный вход доступен только подписчикам нашего комьюнити.
-            
-            1. Подпишись на канал по кнопке ниже 👇
-            2. После этого снова нажми кнопку **«📱 Забрать бесплатный билет»**!
+            Снова здарова! 🔥
+
+            Бесплатная проходка даётся только один раз — а ты её уже получал.
+            Но у тебя есть шанс попасть на «${event.name}» *бесплатно* через розыгрыш! 🎁
+
+            📌 Как участвовать:
+            1. Быть подписанным на наши каналы
+            2. Нажать кнопку ниже
+            3. Сделать репост афиши в Instagram и прислать нам скрин на проверку
         """.trimIndent()
 
-        val channelButton = InlineKeyboardButton("📢 Подписаться на канал").apply {
-            url = channelUrl
+        val button = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
+        execute(
+            SendMessage(chatId, text).apply {
+                parseMode = "Markdown"
+                replyMarkup = InlineKeyboardMarkup(listOf(listOf(button)))
+            }
+        )
+    }
+
+    private fun sendRaffleStatus(chatId: String, entry: RaffleEntryEntity) {
+        val text = when (entry.status) {
+            RaffleStatus.PENDING -> "⏳ Твоя заявка на розыгрыш ещё на проверке. Немного терпения!"
+            RaffleStatus.APPROVED ->
+                if (entry.isWinner)
+                    "🎉 Поздравляем, ты в списке победителей! Билет уже отправлен выше."
+                else
+                    "✅ Ты в списке участников розыгрыша. Победителей объявим перед тусовкой!"
+            RaffleStatus.REJECTED -> "😔 Твоя заявка была отклонена. Хочешь попробовать снова? /join"
         }
-        val markup = InlineKeyboardMarkup(listOf(listOf(channelButton)))
+        sendMessage(chatId, text)
+    }
+
+    private fun sendSubscribeRequired(chatId: String, missing: List<String>) {
+        val text = """
+            ⚠️ Ты ещё не подписан на наши каналы!
+
+            Бесплатный вход доступен только подписчикам нашего комьюнити.
+
+            1. Подпишись на каналы по кнопкам ниже 👇
+            2. После этого снова нажми кнопку ещё раз!
+        """.trimIndent()
+
+        val rows = missing.map { ch ->
+            listOf(
+                InlineKeyboardButton("📢 Подписаться на $ch").apply {
+                    url = "https://t.me/${ch.removePrefix("@")}"
+                }
+            )
+        }
 
         execute(SendMessage(chatId, text).apply {
-            parseMode = "Markdown"
-            replyMarkup = markup
+            replyMarkup = InlineKeyboardMarkup(rows)
         })
     }
 
@@ -166,7 +650,24 @@ class PartyTelegramBot(
         })
     }
 
+    private fun answerCallback(callbackId: String, text: String?) {
+        try {
+            execute(AnswerCallbackQuery(callbackId).apply {
+                this.text = text
+                this.showAlert = false
+            })
+        } catch (e: Exception) {
+            log.warn("answerCallbackQuery failed: ${e.message}")
+        }
+    }
+
     private fun sendMessage(chatId: String, text: String) {
         execute(SendMessage(chatId, text))
+    }
+
+    companion object {
+        private const val CB_JOIN = "join_raffle"
+        private const val CB_PREFIX = "raffle:"
+        private const val DEFAULT_WINNERS = 5
     }
 }

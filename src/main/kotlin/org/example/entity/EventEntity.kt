@@ -25,8 +25,8 @@ class EventEntity(
     @Column(name = "flat_promocode_id", nullable = false)
     val flatPromocodeId: Long,
 
-    @Column(name = "event_url", nullable = false)
-    val eventUrl: String,
+    @Column(name = "event_url")
+    val eventUrl: String? = null,
 
     @Column(name = "is_active", nullable = false)
     var isActive: Boolean = true,
