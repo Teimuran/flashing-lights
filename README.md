@@ -47,6 +47,34 @@ Admin only:
 | `DB_URL` | JDBC URL of PostgreSQL |
 | `DB_USERNAME` / `DB_PASSWORD` | DB credentials |
 
+## Database
+
+Compose brings up its own independent PostgreSQL 16 (`flashing-lights-postgres`, named volume
+`flashing_pgdata`) - there is no shared/external database or network any more. The bot waits for it to
+become healthy (`depends_on: condition: service_healthy`) and connects to
+`jdbc:postgresql://postgres:5432/party_db` with `DB_USERNAME` / `DB_PASSWORD` (default `postgres`).
+
+### Importing known users (PII - kept out of the repo)
+
+`known_users.csv` (usernames/phones of people who already got a pass) must NOT be committed. Two ways
+to feed it to the bot:
+
+1. Put `known_users.csv` next to `docker-compose.yml`, uncomment the bind mount in the `bot` service and
+   set `KNOWN_USERS_CSV=/data/known_users.csv`.
+2. Keep the shared compose untouched and create a local `docker-compose.override.yml` (git-ignored,
+   picked up automatically by `docker compose up`):
+
+```yaml
+services:
+  bot:
+    environment:
+      - KNOWN_USERS_CSV=/data/known_users.csv
+    volumes:
+      - ./known_users.csv:/data/known_users.csv:ro
+```
+
+The importer is idempotent: re-running never duplicates rows.
+
 ## How to Run
 
 1. Clone the repository:
