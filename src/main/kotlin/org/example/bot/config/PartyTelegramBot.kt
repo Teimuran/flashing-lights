@@ -552,7 +552,7 @@ class PartyTelegramBot(
         }
 
         try {
-            val posterResource = ClassPathResource("afisha fl.jpg")
+            val posterResource = ClassPathResource("afisha.jpg")
             if (posterResource.exists()) {
                 val sendPhoto = SendPhoto().apply {
                     this.chatId = chatId
@@ -588,10 +588,30 @@ class PartyTelegramBot(
         """.trimIndent()
 
         val button = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
+        val markup = InlineKeyboardMarkup(listOf(listOf(button)))
+
+        try {
+            val poster = ClassPathResource("raffle.jpg")
+            if (poster.exists()) {
+                execute(
+                    SendPhoto().apply {
+                        this.chatId = chatId
+                        this.photo = InputFile(poster.inputStream, "raffle.jpg")
+                        this.caption = text
+                        this.parseMode = "Markdown"
+                        this.replyMarkup = markup
+                    }
+                )
+                return
+            }
+        } catch (e: Exception) {
+            log.warn("Не удалось отправить постер розыгрыша, шлём текстом: ${e.message}")
+        }
+
         execute(
             SendMessage(chatId, text).apply {
                 parseMode = "Markdown"
-                replyMarkup = InlineKeyboardMarkup(listOf(listOf(button)))
+                replyMarkup = markup
             }
         )
     }
