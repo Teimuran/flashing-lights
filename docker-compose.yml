@@ -1,6 +1,20 @@
-version: '3.8'
-
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: flashing-lights-postgres
+    restart: always
+    environment:
+      - POSTGRES_DB=party_db
+      - POSTGRES_USER=${DB_USERNAME:-postgres}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-postgres}
+    volumes:
+      - flashing_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-party_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   bot:
     build: .
     container_name: flashing-lights-bot
@@ -14,17 +28,17 @@ services:
       - BOT_ADMINS=${BOT_ADMINS}
       # Путь к CSV с известными юзерами (PII). Файл монтируется томом, ВНЕ репозитория.
       - KNOWN_USERS_CSV=${KNOWN_USERS_CSV:-}
-      # Стучимся напрямую в peeps-postgres по имени контейнера
-      - DB_URL=jdbc:postgresql://peeps-postgres:5432/party_db
-      - DB_USERNAME=${DB_USERNAME}
-      - DB_PASSWORD=${DB_PASSWORD}
-    # Раскомментируй, положив known_users.csv рядом с docker-compose.yml (файл НЕ в репо):
+      # Собственный Postgres этого compose-стека
+      - DB_URL=jdbc:postgresql://postgres:5432/party_db
+      - DB_USERNAME=${DB_USERNAME:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-postgres}
+    # Раскомментируй, положив known_users.csv рядом с этим файлом (файл НЕ в репо).
+    # Или используй локальный docker-compose.override.yml (он в .gitignore) — см. README.
     # volumes:
     #   - ./known_users.csv:/data/known_users.csv:ro
-    networks:
-      - peeps-net
+    depends_on:
+      postgres:
+        condition: service_healthy
 
-networks:
-  peeps-net:
-    external: true
-    name: app_peeps-net
+volumes:
+  flashing_pgdata:

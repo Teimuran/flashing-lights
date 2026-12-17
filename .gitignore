@@ -50,3 +50,6 @@ known_users.sql
 seed_*.sql
 flat_*.json
 flat_*.csv
+
+### Локальные переопределения compose (могут содержать пути/PII) ###
+docker-compose.override.yml
