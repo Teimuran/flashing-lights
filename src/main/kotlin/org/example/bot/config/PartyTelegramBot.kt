@@ -102,7 +102,7 @@ class PartyTelegramBot(
         val rest = text.substringAfter(" ", "").trim()
 
         when (command) {
-            "/start" -> handleStart(chatId, userId)
+            "/start" -> handleStart(chatId, userId, username)
             "/help" -> sendHelp(chatId, userId, username)
             "/join" -> startRaffleJoin(chatId, userId)
             "/addadmin" -> requireAdmin(chatId, userId, username) { adminAddAdmin(chatId, userId, rest) }
@@ -115,8 +115,8 @@ class PartyTelegramBot(
     }
 
     /** /start: новичок -> бесплатный билет, уже был -> розыгрыш. */
-    private fun handleStart(chatId: String, userId: Long) {
-        if (!promoService.hasEverClaimed(userId)) {
+    private fun handleStart(chatId: String, userId: Long, username: String?) {
+        if (!promoService.hasEverClaimed(userId, username)) {
             sendWelcomeWithPoster(chatId)
             return
         }
@@ -150,9 +150,9 @@ class PartyTelegramBot(
         }
 
         // Бесплатный билет — только один раз в жизни (по telegram_id)
-        if (promoService.hasEverClaimed(userId)) {
+        if (promoService.hasEverClaimed(userId, username, phoneNumber)) {
             sendMessage(chatId, "Ты уже получал бесплатную проходку — она даётся только раз 🙂\nНо есть розыгрыш 👇")
-            handleStart(chatId, userId)
+            handleStart(chatId, userId, username)
             return
         }
 

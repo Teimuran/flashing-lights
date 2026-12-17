@@ -42,6 +42,7 @@ Admin only:
 | `BOT_TOKEN` | Telegram bot token (from @BotFather) |
 | `BOT_ADMINS` | Initial admins: Telegram IDs and/or `@usernames`, comma-separated (screenshot reviewers) |
 | `BOT_CHANNELS` | Comma-separated channel usernames to check subscription against (first one receives the giveaway results) |
+| `KNOWN_USERS_CSV` | Path to a CSV of "known" users to import at startup (PII - keep it OUTSIDE the repo, mount it into the container) |
 | `FLAT_API_TOKEN` | Token for the FLAT.audio API |
 | `DB_URL` | JDBC URL of PostgreSQL |
 | `DB_USERNAME` / `DB_PASSWORD` | DB credentials |

@@ -12,10 +12,15 @@ services:
       - BOT_CHANNELS=${BOT_CHANNELS}
       # Стартовые админы (id и/или @username через запятую), дальше добавляются командой /addadmin
       - BOT_ADMINS=${BOT_ADMINS}
+      # Путь к CSV с известными юзерами (PII). Файл монтируется томом, ВНЕ репозитория.
+      - KNOWN_USERS_CSV=${KNOWN_USERS_CSV:-}
       # Стучимся напрямую в peeps-postgres по имени контейнера
       - DB_URL=jdbc:postgresql://peeps-postgres:5432/party_db
       - DB_USERNAME=${DB_USERNAME}
       - DB_PASSWORD=${DB_PASSWORD}
+    # Раскомментируй, положив known_users.csv рядом с docker-compose.yml (файл НЕ в репо):
+    # volumes:
+    #   - ./known_users.csv:/data/known_users.csv:ro
     networks:
       - peeps-net
 
