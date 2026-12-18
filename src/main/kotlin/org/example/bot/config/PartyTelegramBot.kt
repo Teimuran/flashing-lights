@@ -21,10 +21,7 @@ import org.telegram.telegrambots.meta.api.objects.InputFile
 import org.telegram.telegrambots.meta.api.objects.Message
 import org.telegram.telegrambots.meta.api.objects.Update
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.KeyboardButton
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.KeyboardRow
 
 @Component
 class PartyTelegramBot(
@@ -80,14 +77,9 @@ class PartyTelegramBot(
         }
 
         if (message.hasContact()) {
-            handleContact(
-                chatId = chatId,
-                userId = userId,
-                username = from.userName,
-                firstName = from.firstName ?: "Гость",
-                phoneNumber = message.contact.phoneNumber,
-                contactUserId = message.contact.userId
-            )
+            // Кнопка запроса контакта убрана из приветствия: контакт больше ничего не выдаёт.
+            log.info("Контакт от $userId проигнорирован (выдача фри-билетов отключена)")
+            handleStart(chatId, userId)
             return
         }
 
@@ -102,7 +94,7 @@ class PartyTelegramBot(
         val rest = text.substringAfter(" ", "").trim()
 
         when (command) {
-            "/start" -> handleStart(chatId, userId, username)
+            "/start" -> handleStart(chatId, userId)
             "/help" -> sendHelp(chatId, userId, username)
             "/join" -> startRaffleJoin(chatId, userId)
             "/addadmin" -> requireAdmin(chatId, userId, username) { adminAddAdmin(chatId, userId, rest) }
@@ -114,13 +106,8 @@ class PartyTelegramBot(
         }
     }
 
-    /** /start: новичок -> бесплатный билет, уже был -> розыгрыш. */
-    private fun handleStart(chatId: String, userId: Long, username: String?) {
-        if (!promoService.hasEverClaimed(userId, username)) {
-            sendWelcomeWithPoster(chatId)
-            return
-        }
-
+    /** /start: все идут в розыгрыш — выдача фри-билетов отключена. */
+    private fun handleStart(chatId: String, userId: Long) {
         val event = raffleService.activeEventOrNull()
         if (event == null) {
             sendMessage(chatId, "Сейчас активных тусовок нет, заглядывай позже 🙌")
@@ -134,47 +121,7 @@ class PartyTelegramBot(
             return
         }
 
-        sendRaffleInvite(chatId, event)
-    }
-
-    private fun handleContact(
-        chatId: String,
-        userId: Long,
-        username: String?,
-        firstName: String,
-        phoneNumber: String,
-        contactUserId: Long?
-    ) {
-        if (contactUserId != null && contactUserId != userId) {
-            sendMessage(chatId, "⚠️ Отправь свой собственный номер телефона с помощью кнопки внизу.")
-            return
-        }
-
-        // Бесплатный билет — только один раз в жизни (по telegram_id)
-        if (promoService.hasEverClaimed(userId, username, phoneNumber)) {
-            sendMessage(chatId, "Ты уже получал бесплатную проходку — она даётся только раз 🙂\nНо есть розыгрыш 👇")
-            handleStart(chatId, userId, username)
-            return
-        }
-
-        val missingChannels = missingSubscriptions(userId)
-        if (missingChannels.isNotEmpty()) {
-            sendSubscribeRequired(chatId, missingChannels)
-            return
-        }
-
-        try {
-            val (ticketUrl, event) = promoService.claimTicketForActiveEvent(
-                telegramId = userId,
-                phone = phoneNumber,
-                username = username,
-                firstName = firstName
-            )
-            sendSuccess(chatId, ticketUrl, event.name)
-        } catch (e: Exception) {
-            log.error("Ошибка при выдаче билета для юзера $userId", e)
-            sendMessage(chatId, "❌ ${e.message ?: "Произошла ошибка, попробуй позже."}")
-        }
+        sendWelcomeWithPoster(chatId)
     }
 
     // ------------------------------------------------------------------
@@ -201,18 +148,7 @@ class PartyTelegramBot(
             return
         }
 
-        val header = if (existing != null) {
-            "Прошлая заявка была отклонена — можно попробовать снова 👇\n\n"
-        } else {
-            "Отлично, ты подписан ✅\n\n"
-        }
-
-        sendMessage(
-            chatId,
-            header +
-                    "Сделай репост афиши в сторис или посте Instagram и отправь нам сюда скриншот подтверждения 📸\n\n" +
-                    "Просто отправь фото в этот чат."
-        )
+        sendRaffleInvite(chatId, event)
     }
 
     private fun handleRaffleScreenshot(
@@ -348,7 +284,7 @@ class PartyTelegramBot(
         val userText = if (approve) {
             "🎉 Твоя заявка одобрена! Ты в списке участников розыгрыша. Победителей объявим перед тусовкой — держим кулачки!"
         } else {
-            "😔 К сожалению, заявка отклонена. Проверь, что скрин действительно подтверждает репост."
+            "😔 К сожалению, заявка отклонена. Отправь скриншот снова — жми /join."
         }
         try {
             sendMessage(entry.telegramId.toString(), userText)
@@ -533,30 +469,24 @@ class PartyTelegramBot(
     private fun sendWelcomeWithPoster(chatId: String) {
         val caption = """
             Здарова! 🔥
-            
-            Мы дарим **бесплатную проходку** новичкам на тусовку *Flashing Lights*!
-            
-            📌 **Условия простые:**
+
+            Мы *Flashing Lights* — разыгрываем бесплатную проходку на тусу 🎁
+
+            📌 Как участвовать:
             1. Быть подписанным на наши каналы
-            2. Нажать кнопку ниже и подтвердить свой номер телефона
-            
-            ⚠️ Бесплатная проходка даётся один раз. Уже был у нас? Жми /join — участвуй в розыгрыше!
+            2. Нажать кнопку ниже
+            3. Сделать репост афиши и прислать нам скрин на проверку
         """.trimIndent()
 
-        val button = KeyboardButton("📱 Забрать бесплатный билет").apply {
-            requestContact = true
-        }
-        val keyboard = ReplyKeyboardMarkup(listOf(KeyboardRow(listOf(button)))).apply {
-            resizeKeyboard = true
-            oneTimeKeyboard = true
-        }
+        val button = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
+        val keyboard = InlineKeyboardMarkup(listOf(listOf(button)))
 
         try {
             val posterResource = ClassPathResource("afisha.jpg")
             if (posterResource.exists()) {
                 val sendPhoto = SendPhoto().apply {
                     this.chatId = chatId
-                    this.photo = InputFile(posterResource.inputStream, "poster.jpg")
+                    this.photo = InputFile(posterResource.inputStream, "afisha.jpg")
                     this.caption = caption
                     this.parseMode = "Markdown"
                     this.replyMarkup = keyboard
@@ -574,21 +504,17 @@ class PartyTelegramBot(
         })
     }
 
+    /** Инструкция по участию: показывается после проверки подписки. */
     private fun sendRaffleInvite(chatId: String, event: EventEntity) {
         val text = """
-            Снова здарова! 🔥
+            Погнали! Участвуем в розыгрыше «${event.name}» 🎁
 
-            Бесплатная проходка даётся только один раз — а ты её уже получал.
-            Но у тебя есть шанс попасть на «${event.name}» *бесплатно* через розыгрыш! 🎁
+            📌 Что нужно сделать:
+            1. Сделать репост афиши в [ТГК](https://t.me/flashinglightskrsk/169) / сторис ТГ / [сторис Инсты](https://www.instagram.com/p/DhDaJoHo7mT/?hvrq=MmZxbWZ5dDdoamNk)
+            2. Прислать нам сюда скрин подтверждения 📸
 
-            📌 Как участвовать:
-            1. Быть подписанным на наши каналы
-            2. Нажать кнопку ниже
-            3. Сделать репост афиши в Instagram и прислать нам скрин на проверку
+            Просто отправь фото в этот чат.
         """.trimIndent()
-
-        val button = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
-        val markup = InlineKeyboardMarkup(listOf(listOf(button)))
 
         try {
             val poster = ClassPathResource("raffle.jpg")
@@ -599,7 +525,6 @@ class PartyTelegramBot(
                         this.photo = InputFile(poster.inputStream, "raffle.jpg")
                         this.caption = text
                         this.parseMode = "Markdown"
-                        this.replyMarkup = markup
                     }
                 )
                 return
@@ -608,12 +533,7 @@ class PartyTelegramBot(
             log.warn("Не удалось отправить постер розыгрыша, шлём текстом: ${e.message}")
         }
 
-        execute(
-            SendMessage(chatId, text).apply {
-                parseMode = "Markdown"
-                replyMarkup = markup
-            }
-        )
+        execute(SendMessage(chatId, text).apply { parseMode = "Markdown" })
     }
 
     private fun sendRaffleStatus(chatId: String, entry: RaffleEntryEntity) {
@@ -624,7 +544,7 @@ class PartyTelegramBot(
                     "🎉 Поздравляем, ты в списке победителей! Билет уже отправлен выше."
                 else
                     "✅ Ты в списке участников розыгрыша. Победителей объявим перед тусовкой!"
-            RaffleStatus.REJECTED -> "😔 Твоя заявка была отклонена. Хочешь попробовать снова — жми /join и пришли новый скрин 📸"
+            RaffleStatus.REJECTED -> "😔 Твоя заявка была отклонена. Отправь скриншот снова — жми /join 📸"
         }
         sendMessage(chatId, text)
     }
