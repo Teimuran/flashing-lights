@@ -4,14 +4,17 @@ A Telegram bot written in **Kotlin** for issuing and managing tickets for club s
 
 ## What it does
 
-- **Free ticket for newcomers.** If a person has never received a ticket from the bot, they get one
-  free pass for the current event (subscribe to the channel + share phone number).
-- **Giveaway for returning users.** If the person already took a free pass once, they are offered to
-  join the giveaway instead: subscribe to the channel, repost the poster on Instagram and send a
-  screenshot. The screenshot goes to the admins for review; approved users become participants.
+- **Giveaway.** Everyone who starts the bot is offered a chance to win the free pass for the current
+  event: subscribe to the channels, repost the poster (TG channel / TG stories / Instagram stories) and
+  send a screenshot in the chat. The screenshot goes to the admins for review; approved users become
+  participants, rejected ones can re-submit the screenshot.
 - **Draw.** An admin rolls the winners with `/draw N` before the event; winners automatically get a
-  personal FLAT invite (QR ticket) in DM, losers get a "better luck next time" message. Optionally the
-  winners list is posted to the channel.
+  personal FLAT invite (QR ticket) in DM, losers get a "better luck next time" message.
+
+> **Free passes are currently disabled** — the bot only runs the giveaway: the "share your phone
+> number" button is gone and sending a contact no longer issues a ticket. The ticket-issuing code
+> (`PromoService.claimTicketForActiveEvent`, `sendSuccess`) is kept in the tree for when free passes are
+> switched back on; winners still receive their ticket through that path.
 
 ## Tech Stack
 - **Language:** Kotlin
@@ -23,7 +26,7 @@ A Telegram bot written in **Kotlin** for issuing and managing tickets for club s
 ## Bot commands
 
 User:
-- `/start` — main menu (free ticket for newcomers, giveaway invite for the rest)
+- `/start` — poster + giveaway invite (everyone joins the giveaway)
 - `/join` — join the giveaway
 - `/help` — help
 
