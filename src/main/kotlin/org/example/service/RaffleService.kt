@@ -31,6 +31,10 @@ class RaffleService(
     fun findEntry(eventId: Long, telegramId: Long): RaffleEntryEntity? =
         raffleEntryRepository.findByEventIdAndTelegramId(eventId, telegramId)
 
+    /** Все telegram_id, кому бот что-либо выдавал (для служебных рассылок). */
+    fun allTelegramIds(): List<Long> =
+        raffleEntryRepository.findAll().map { it.telegramId }.distinct()
+
     /**
      * Розыгрыш по ивенту уже прошёл (есть хотя бы один победитель).
      * Пока false — участие в розыгрыше открыто и продажа ботом не предлагается;

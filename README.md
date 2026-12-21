@@ -45,6 +45,8 @@ Admin only:
 - `/draw [N]` — roll N winners among approved entries (default 5). The winners list goes to the admin
   who ran the command (the channel is NOT posted to by default); each winner then gets their ticket in
   DM with a small delay between sends
+- `/clearkb` — send `ReplyKeyboardRemove` to every known user, wiping the stale "получить бесплатный
+  билет" reply keyboard that the old welcome message left under the input field of their clients
 
 ## Environment variables
 
