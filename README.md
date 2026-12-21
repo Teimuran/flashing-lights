@@ -4,14 +4,23 @@ A Telegram bot written in **Kotlin** for issuing and managing tickets for club s
 
 ## What it does
 
-- **Ticket sales.** `/start` sends the poster of the active event with a "🎟 Купить билет" button that
-  opens its FLAT ticket widget (`https://flat.audio/tickets/<flat_event_id>/widget`, built from the
-  event, not hardcoded). Any other message gets the same button.
-- Nothing else: the giveaway / free-pass flow has been removed from the bot.
+- **Giveaway.** Everyone who starts the bot is offered a chance to win the free pass for the current
+  event: subscribe to the channels, repost the poster (TG channel / TG stories / Instagram stories) and
+  send a screenshot in the chat. The screenshot goes to the admins for review; approved users become
+  participants, rejected ones can re-submit the screenshot.
+- **Ticket sales open after the draw.** While the giveaway is running the `/start` poster offers only
+  the "Участвовать в розыгрыше" button. Once the draw has been run (`/draw`), the bot considers the
+  giveaway closed: the poster switches to a "🎟 Купить билет" button and the losers get the purchase
+  link in DM. The link points at the FLAT widget of the active event
+  (`https://flat.audio/tickets/<flat_event_id>/widget`), built from the event, not hardcoded.
+- **Draw.** An admin rolls the winners with `/draw N` before the event; the winners list goes to the
+  admin (the channel is not posted to by default); each winner then gets their ticket in DM with a small
+  delay between sends.
 
-> The giveaway tables (`raffle_entries`) and the FLAT ticket-issuing code (`PromoService`,
-> `FlatPromoClient`) are still in the tree and the migrations are untouched, so the sales bot can be
-> extended (or the giveaway restored) without a DB migration.
+> **Free passes are currently disabled** — the bot only runs the giveaway: the "share your phone
+> number" button is gone and sending a contact no longer issues a ticket. The ticket-issuing code
+> (`PromoService.claimTicketForActiveEvent`, `sendSuccess`) is kept in the tree for when free passes are
+> switched back on; winners still receive their ticket through that path.
 
 ## Tech Stack
 - **Language:** Kotlin
@@ -23,26 +32,33 @@ A Telegram bot written in **Kotlin** for issuing and managing tickets for club s
 ## Bot commands
 
 User:
-- `/start` — poster + "🎟 Купить билет" button
+- `/start` — poster + giveaway invite (everyone joins the giveaway)
+- `/join` — join the giveaway
 - `/help` — help
 
 Admin only:
-- `/addadmin <telegram_id | @username>` — add another admin
+- `/addadmin <telegram_id>` — add another admin (who reviews screenshots)
 - `/admins` — list admins
-- `/newevent <flat_event_id> <название>` — create a new active event; previous events are deactivated
-  (`is_active=false`), their history is preserved
+- `/newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название>` — create a new active
+  event; previous events are deactivated (`is_active=false`), their tickets and history are preserved
 - `/events` — list events
+- `/draw [N]` — roll N winners among approved entries (default 5). The winners list goes to the admin
+  who ran the command (the channel is NOT posted to by default); each winner then gets their ticket in
+  DM with a small delay between sends
 
 ## Environment variables
 
 | Variable | Purpose |
 |---|---|
 | `BOT_TOKEN` | Telegram bot token (from @BotFather) |
-| `BOT_ADMINS` | Initial admins: Telegram IDs and/or `@usernames`, comma-separated |
+| `BOT_ADMINS` | Initial admins: Telegram IDs and/or `@usernames`, comma-separated (screenshot reviewers) |
+| `BOT_CHANNELS` | Comma-separated channel usernames to check subscription against (first one receives the giveaway results) |
 | `KNOWN_USERS_CSV` | Path to a CSV of "known" users to import at startup (PII - keep it OUTSIDE the repo, mount it into the container) |
 | `FLAT_API_TOKEN` | Token for the FLAT.audio API |
 | `DB_URL` | JDBC URL of PostgreSQL |
 | `DB_USERNAME` / `DB_PASSWORD` | DB credentials |
+| `RAFFLE_ANNOUNCE_IN_CHANNEL` | Post the winners list to the main channel after `/draw` (default `false` - list goes to the admin only) |
+| `RAFFLE_TICKET_DELAY_MS` | Delay between ticket DMs after `/draw`, ms (default `3000`) |
 
 ## Database
 
