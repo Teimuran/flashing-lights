@@ -6,6 +6,7 @@ import org.example.entity.RaffleStatus
 import org.example.service.AdminService
 import org.example.service.PromoService
 import org.example.service.RaffleService
+import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.core.io.ClassPathResource
@@ -22,19 +23,32 @@ import org.telegram.telegrambots.meta.api.objects.Message
 import org.telegram.telegrambots.meta.api.objects.Update
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 @Component
 class PartyTelegramBot(
     @Value("\${bot.token}") botToken: String,
     @Value("\${bot.username}") private val botName: String,
     @Value("\${bot.channels}") private val channelsRaw: String,
-    @Value("\${raffle.announce-in-channel:true}") private val announceInChannel: Boolean,
+    @Value("\${raffle.announce-in-channel:false}") private val announceInChannel: Boolean,
+    @Value("\${raffle.ticket-delay-ms:3000}") private val ticketDelayMs: Long,
     private val promoService: PromoService,
     private val adminService: AdminService,
     private val raffleService: RaffleService
 ) : TelegramLongPollingBot(botToken) {
 
     private val log = LoggerFactory.getLogger(javaClass)
+
+    /** Рассылка билетов идёт отдельным потоком, чтобы пауза не блокировала обработку апдейтов. */
+    private val ticketSender: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ticket-sender").apply { isDaemon = true }
+    }
+
+    @PreDestroy
+    fun shutdownTicketSender() {
+        ticketSender.shutdownNow()
+    }
 
     /** Каналы, подписку на которые проверяем. Первый — основной (туда постим итоги розыгрыша). */
     private val channels: List<String> = channelsRaw
@@ -364,6 +378,7 @@ class PartyTelegramBot(
         sendMessage(chatId, "✅ Новый активный ивент: «${event.name}» (id=${event.id}).\nСтарые ивенты деактивированы.")
     }
 
+    /** /draw: роллит победителей, список уходит админу; билеты летят юзерам с задержкой. */
     private fun adminDraw(chatId: String, args: String) {
         val count = args.substringBefore(" ").trim().toIntOrNull() ?: DEFAULT_WINNERS
         if (count <= 0) {
@@ -383,21 +398,44 @@ class PartyTelegramBot(
             return
         }
 
-        result.winners.forEach { winner ->
-            sendTicketToUser(winner.entry.telegramId, event.name, winner.ticketUrl)
+        // Итоги — только админу, в канал ничего не постим.
+        val list = result.winners.joinToString("\n") { w ->
+            val nick = w.entry.username?.trim()?.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "без @"
+            val name = w.entry.firstName?.trim()?.takeIf { it.isNotEmpty() } ?: ""
+            "• $nick $name".trimEnd()
         }
-        result.losers.forEach { loser ->
-            try {
-                sendMessage(loser.telegramId.toString(), "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥")
-            } catch (e: Exception) {
-                log.warn("Не смог уведомить проигравшего ${loser.telegramId}: ${e.message}")
-            }
-        }
+        sendMessage(
+            chatId,
+            "🎲 Разыграно билетов: ${result.winners.size}\n\n$list\n\n" +
+                    "Билеты уходят победителям с задержкой ${ticketDelayMs / 1000} с."
+        )
 
-        sendMessage(chatId, "🎲 Готово! Победителей: ${result.winners.size}, проигравших: ${result.losers.size}.")
+        // Билеты и уведомления — в фоне, чтобы пауза не тормозила бота.
+        ticketSender.execute {
+            result.winners.forEachIndexed { index, winner ->
+                if (index > 0) sleepQuietly(ticketDelayMs)
+                sendTicketToUser(winner.entry.telegramId, event.name, winner.ticketUrl)
+            }
+            result.losers.forEach { loser ->
+                try {
+                    sendMessage(loser.telegramId.toString(), "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥")
+                } catch (e: Exception) {
+                    log.warn("Не смог уведомить проигравшего ${loser.telegramId}: ${e.message}")
+                }
+            }
+            log.info("Розыгрыш ивента #${event.id} завершён: победителей ${result.winners.size}, уведомления разосланы")
+        }
 
         if (announceInChannel) {
             announceWinnersInChannel(event, result.winners)
+        }
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
     }
 
