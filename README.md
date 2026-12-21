@@ -9,10 +9,11 @@ A Telegram bot written in **Kotlin** for issuing and managing tickets for club s
   send a screenshot in the chat. The screenshot goes to the admins for review; approved users become
   participants, rejected ones can re-submit the screenshot.
 - **Ticket sales open after the draw.** While the giveaway is running the `/start` poster offers only
-  the "Участвовать в розыгрыше" button. Once the draw has been run (`/draw`), the bot considers the
-  giveaway closed: the poster switches to a "🎟 Купить билет" button and the losers get the purchase
-  link in DM. The link points at the FLAT widget of the active event
-  (`https://flat.audio/tickets/<flat_event_id>/widget`), built from the event, not hardcoded.
+  the "Участвовать в розыгрыше" button. Once the draw has been run (`/draw`), the giveaway is closed and
+  `/start` answers **everyone the same way** - participants and winners included: "розыгрыш прошёл" +
+  a "🎟 Купить билет" button pointing at the FLAT widget of the active event
+  (`https://flat.audio/tickets/<flat_event_id>/widget`, built from the event, not hardcoded). The losers
+  of that draw also get the purchase link in DM as the tickets go out.
 - **Draw.** An admin rolls the winners with `/draw N` before the event; the winners list goes to the
   admin (the channel is not posted to by default); each winner then gets their ticket in DM with a small
   delay between sends.

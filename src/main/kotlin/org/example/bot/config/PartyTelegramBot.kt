@@ -130,7 +130,13 @@ class PartyTelegramBot(
             return
         }
 
-        val existing = raffleService.findEntry(event.id!!, userId)
+        // Розыгрыш уже сыгран — всем один и тот же текст про билеты, личные статусы не шлём.
+        if (raffleService.isDrawDone(event.id!!)) {
+            sendWelcomeWithPoster(chatId, event)
+            return
+        }
+
+        val existing = raffleService.findEntry(event.id, userId)
         // терминальные статусы показываем как есть; после отказа даём участвовать заново
         if (existing != null && existing.status != RaffleStatus.REJECTED) {
             sendRaffleStatus(chatId, existing)
@@ -151,16 +157,16 @@ class PartyTelegramBot(
             return
         }
 
-        val existing = raffleService.findEntry(event.id!!, userId)
-        // отклонённую заявку можно подать заново; остальные статусы просто показываем
-        if (existing != null && existing.status != RaffleStatus.REJECTED) {
-            sendRaffleStatus(chatId, existing)
+        // розыгрыш уже прошёл — всем одно и то же: билеты в продаже
+        if (raffleService.isDrawDone(event.id!!)) {
+            sendBuyTicket(chatId, event)
             return
         }
 
-        // розыгрыш уже прошёл — участие закрыто, отправляем в продажу
-        if (raffleService.isDrawDone(event.id)) {
-            sendBuyTicket(chatId, event)
+        val existing = raffleService.findEntry(event.id, userId)
+        // отклонённую заявку можно подать заново; остальные статусы просто показываем
+        if (existing != null && existing.status != RaffleStatus.REJECTED) {
+            sendRaffleStatus(chatId, existing)
             return
         }
 
