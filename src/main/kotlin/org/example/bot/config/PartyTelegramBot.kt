@@ -462,7 +462,7 @@ class PartyTelegramBot(
                         SendMessage(
                             id.toString(),
                             "Обновил меню: старая кнопка «Забрать бесплатный билет» больше не нужна 👋\n\nБилеты и розыгрыш — по команде /start"
-                        ).apply { replyMarkup = ReplyKeyboardRemove() }
+                        ).apply { replyMarkup = ReplyKeyboardRemove(true) }
                     )
                     ok++
                 } catch (e: Exception) {
@@ -601,7 +601,7 @@ class PartyTelegramBot(
                     SendPhoto().apply {
                         this.chatId = chatId
                         this.photo = InputFile(posterResource.inputStream, "afisha.jpg")
-                        this.replyMarkup = ReplyKeyboardRemove()
+                        this.replyMarkup = ReplyKeyboardRemove(true)
                     }
                 )
             }
@@ -721,7 +721,7 @@ class PartyTelegramBot(
     private fun sendMessage(chatId: String, text: String) {
         execute(
             SendMessage(chatId, text).apply {
-                replyMarkup = ReplyKeyboardRemove()
+                replyMarkup = ReplyKeyboardRemove(true)
             }
         )
     }
