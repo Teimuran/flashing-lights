@@ -156,6 +156,12 @@ class PartyTelegramBot(
             return
         }
 
+        // розыгрыш уже прошёл — участие закрыто, отправляем в продажу
+        if (raffleService.isDrawDone(event.id)) {
+            sendBuyTicket(chatId, event)
+            return
+        }
+
         val missingChannels = missingSubscriptions(userId)
         if (missingChannels.isNotEmpty()) {
             sendSubscribeRequired(chatId, missingChannels)
@@ -418,7 +424,11 @@ class PartyTelegramBot(
             }
             result.losers.forEach { loser ->
                 try {
-                    sendMessage(loser.telegramId.toString(), "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥")
+                    sendMessage(
+                        loser.telegramId.toString(),
+                        "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥\n\n" +
+                                "Хочешь быть на тусовке — билеты в продаже 👉 ${buyTicketUrl(event)}"
+                    )
                 } catch (e: Exception) {
                     log.warn("Не смог уведомить проигравшего ${loser.telegramId}: ${e.message}")
                 }
@@ -488,6 +498,18 @@ class PartyTelegramBot(
     // Тексты и утилиты
     // ------------------------------------------------------------------
 
+    /** Ссылка на продажу билетов активного ивента (виджет FLAT). */
+    private fun buyTicketUrl(event: EventEntity): String =
+        "https://flat.audio/tickets/${event.flatEventId}/widget"
+
+    /** Розыгрыш прошёл — билеты только за деньги. */
+    private fun sendBuyTicket(chatId: String, event: EventEntity) {
+        sendMessage(
+            chatId,
+            "Розыгрыш на «${event.name}» уже прошёл 🎲\n\nБилеты в продаже 👉 ${buyTicketUrl(event)}"
+        )
+    }
+
     private fun isSubscribed(userId: Long, channel: String): Boolean {
         return try {
             val member = execute(GetChatMember(channel, userId))
@@ -505,7 +527,15 @@ class PartyTelegramBot(
     private fun announceChannel(): String = channels.first()
 
     private fun sendWelcomeWithPoster(chatId: String, event: EventEntity) {
-        val caption = """
+        val drawDone = raffleService.isDrawDone(event.id!!)
+
+        val caption = if (drawDone) """
+            Здарова! 🔥
+
+            Розыгрыш на «${event.name}» уже прошёл 🎲
+
+            Билеты в продаже — жми кнопку ниже 👇
+        """.trimIndent() else """
             Здарова! 🔥
 
             Мы *Flashing Lights* — разыгрываем бесплатную проходку на тусу 🎁
@@ -515,14 +545,18 @@ class PartyTelegramBot(
             2. Нажать «Участвовать в розыгрыше»
             3. Сделать репост афиши и прислать нам скрин на проверку
 
-            Не хочешь ждать розыгрыш — бери билет сразу 👇
+            Билеты появятся в продаже сразу после розыгрыша.
         """.trimIndent()
 
-        val joinButton = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
-        val buyButton = InlineKeyboardButton("🎟 Купить билет").apply {
-            url = "https://flat.audio/tickets/${event.flatEventId}/widget"
+        val rows = mutableListOf<List<InlineKeyboardButton>>()
+        if (!drawDone) {
+            rows += listOf(InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN })
+        } else {
+            rows += listOf(
+                InlineKeyboardButton("🎟 Купить билет").apply { url = buyTicketUrl(event) }
+            )
         }
-        val keyboard = InlineKeyboardMarkup(listOf(listOf(joinButton), listOf(buyButton)))
+        val keyboard = InlineKeyboardMarkup(rows)
 
         try {
             val posterResource = ClassPathResource("afisha.jpg")

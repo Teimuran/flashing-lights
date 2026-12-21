@@ -31,6 +31,14 @@ class RaffleService(
     fun findEntry(eventId: Long, telegramId: Long): RaffleEntryEntity? =
         raffleEntryRepository.findByEventIdAndTelegramId(eventId, telegramId)
 
+    /**
+     * Розыгрыш по ивенту уже прошёл (есть хотя бы один победитель).
+     * Пока false — участие в розыгрыше открыто и продажа ботом не предлагается;
+     * после — участие закрыто, открывается продажа билетов.
+     */
+    fun isDrawDone(eventId: Long): Boolean =
+        raffleEntryRepository.existsByEventIdAndIsWinnerTrue(eventId)
+
     @Transactional
     fun submitEntry(
         event: EventEntity,
