@@ -37,8 +37,6 @@ Admin only:
   event; previous events are deactivated (`is_active=false`), their tickets and history are preserved
 - `/events` — list events
 - `/draw [N]` — roll N winners among approved entries (default 5) and issue their tickets
-- `/members` — list the current event's entries (with telegram ids) — for cleanup
-- `/remove <telegram_id | @username>` — delete an entry from the active event (the user can re-submit)
 
 ## Environment variables
 
