@@ -23,16 +23,8 @@ logging:
 bot:
   token: ${BOT_TOKEN}
   username: "flashingligths_bot"
-  # Каналы, подписку на которые проверяем (через запятую). Первый — основной (туда постим итоги розыгрыша).
-  channels: ${BOT_CHANNELS:@flashinglightskrsk,@pioneai}
-  # Админы (проверяющие скрины): numeric id и/или @username, через запятую. Дальше — /addadmin.
+  # Админы: numeric id и/или @username, через запятую. Дальше — /addadmin.
   admins: ${BOT_ADMINS:@zxcsamuraii337,@qioneai}
-
-raffle:
-  # Постить список победителей в канал после розыгрыша (по умолчанию — нет: список уходит только админу)
-  announce-in-channel: ${RAFFLE_ANNOUNCE_IN_CHANNEL:false}
-  # Пауза между отправкой билетов победителям, мс
-  ticket-delay-ms: ${RAFFLE_TICKET_DELAY_MS:3000}
 
 seed:
   # Путь к CSV с "известными" юзерами для восстановления (PII, ВНЕ репозитория). Пусто = не импортировать.
