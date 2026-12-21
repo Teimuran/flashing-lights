@@ -135,7 +135,7 @@ class PartyTelegramBot(
             return
         }
 
-        sendWelcomeWithPoster(chatId)
+        sendWelcomeWithPoster(chatId, event)
     }
 
     // ------------------------------------------------------------------
@@ -504,7 +504,7 @@ class PartyTelegramBot(
 
     private fun announceChannel(): String = channels.first()
 
-    private fun sendWelcomeWithPoster(chatId: String) {
+    private fun sendWelcomeWithPoster(chatId: String, event: EventEntity) {
         val caption = """
             Здарова! 🔥
 
@@ -512,12 +512,17 @@ class PartyTelegramBot(
 
             📌 Как участвовать:
             1. Быть подписанным на наши каналы
-            2. Нажать кнопку ниже
+            2. Нажать «Участвовать в розыгрыше»
             3. Сделать репост афиши и прислать нам скрин на проверку
+
+            Не хочешь ждать розыгрыш — бери билет сразу 👇
         """.trimIndent()
 
-        val button = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
-        val keyboard = InlineKeyboardMarkup(listOf(listOf(button)))
+        val joinButton = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
+        val buyButton = InlineKeyboardButton("🎟 Купить билет").apply {
+            url = "https://flat.audio/tickets/${event.flatEventId}/widget"
+        }
+        val keyboard = InlineKeyboardMarkup(listOf(listOf(joinButton), listOf(buyButton)))
 
         try {
             val posterResource = ClassPathResource("afisha.jpg")
