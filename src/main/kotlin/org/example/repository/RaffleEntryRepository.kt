@@ -10,4 +10,5 @@ interface RaffleEntryRepository : JpaRepository<RaffleEntryEntity, Long> {
     fun existsByEventIdAndTelegramId(eventId: Long, telegramId: Long): Boolean
     fun findByEventIdAndTelegramId(eventId: Long, telegramId: Long): RaffleEntryEntity?
     fun findByEventIdAndStatus(eventId: Long, status: RaffleStatus): List<RaffleEntryEntity>
+    fun existsByEventIdAndIsWinnerTrue(eventId: Long): Boolean
 }

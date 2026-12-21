@@ -67,7 +67,7 @@ class PromoService(
                 "Мероприятие уже началось, бесплатная выдача закрыта! ⏳\n\n" +
                         "Но ты еще можешь залететь на тусу!\n\n" +
                         "Купить билет онлайн:\n" +
-                        "👉 https://flat.audio/tickets/1002761/widget\n\n" +
+                        "👉 https://flat.audio/tickets/${event.flatEventId}/widget\n\n" +
                         "Либо прямо на входе у админов. Ждем тебя! 🎫"
             )
         }

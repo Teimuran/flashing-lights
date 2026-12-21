@@ -135,7 +135,7 @@ class PartyTelegramBot(
             return
         }
 
-        sendWelcomeWithPoster(chatId)
+        sendWelcomeWithPoster(chatId, event)
     }
 
     // ------------------------------------------------------------------
@@ -153,6 +153,12 @@ class PartyTelegramBot(
         // отклонённую заявку можно подать заново; остальные статусы просто показываем
         if (existing != null && existing.status != RaffleStatus.REJECTED) {
             sendRaffleStatus(chatId, existing)
+            return
+        }
+
+        // розыгрыш уже прошёл — участие закрыто, отправляем в продажу
+        if (raffleService.isDrawDone(event.id)) {
+            sendBuyTicket(chatId, event)
             return
         }
 
@@ -418,7 +424,11 @@ class PartyTelegramBot(
             }
             result.losers.forEach { loser ->
                 try {
-                    sendMessage(loser.telegramId.toString(), "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥")
+                    sendMessage(
+                        loser.telegramId.toString(),
+                        "😔 В этот раз не повезло — но ты был в списке! Следи за новыми розыгрышами 🔥\n\n" +
+                                "Хочешь быть на тусовке — билеты в продаже 👉 ${buyTicketUrl(event)}"
+                    )
                 } catch (e: Exception) {
                     log.warn("Не смог уведомить проигравшего ${loser.telegramId}: ${e.message}")
                 }
@@ -488,6 +498,18 @@ class PartyTelegramBot(
     // Тексты и утилиты
     // ------------------------------------------------------------------
 
+    /** Ссылка на продажу билетов активного ивента (виджет FLAT). */
+    private fun buyTicketUrl(event: EventEntity): String =
+        "https://flat.audio/tickets/${event.flatEventId}/widget"
+
+    /** Розыгрыш прошёл — билеты только за деньги. */
+    private fun sendBuyTicket(chatId: String, event: EventEntity) {
+        sendMessage(
+            chatId,
+            "Розыгрыш на «${event.name}» уже прошёл 🎲\n\nБилеты в продаже 👉 ${buyTicketUrl(event)}"
+        )
+    }
+
     private fun isSubscribed(userId: Long, channel: String): Boolean {
         return try {
             val member = execute(GetChatMember(channel, userId))
@@ -504,20 +526,37 @@ class PartyTelegramBot(
 
     private fun announceChannel(): String = channels.first()
 
-    private fun sendWelcomeWithPoster(chatId: String) {
-        val caption = """
+    private fun sendWelcomeWithPoster(chatId: String, event: EventEntity) {
+        val drawDone = raffleService.isDrawDone(event.id!!)
+
+        val caption = if (drawDone) """
+            Здарова! 🔥
+
+            Розыгрыш на «${event.name}» уже прошёл 🎲
+
+            Билеты в продаже — жми кнопку ниже 👇
+        """.trimIndent() else """
             Здарова! 🔥
 
             Мы *Flashing Lights* — разыгрываем бесплатную проходку на тусу 🎁
 
             📌 Как участвовать:
             1. Быть подписанным на наши каналы
-            2. Нажать кнопку ниже
+            2. Нажать «Участвовать в розыгрыше»
             3. Сделать репост афиши и прислать нам скрин на проверку
+
+            Билеты появятся в продаже сразу после розыгрыша.
         """.trimIndent()
 
-        val button = InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN }
-        val keyboard = InlineKeyboardMarkup(listOf(listOf(button)))
+        val rows = mutableListOf<List<InlineKeyboardButton>>()
+        if (!drawDone) {
+            rows += listOf(InlineKeyboardButton("🎁 Участвовать в розыгрыше").apply { callbackData = CB_JOIN })
+        } else {
+            rows += listOf(
+                InlineKeyboardButton("🎟 Купить билет").apply { url = buyTicketUrl(event) }
+            )
+        }
+        val keyboard = InlineKeyboardMarkup(rows)
 
         try {
             val posterResource = ClassPathResource("afisha.jpg")

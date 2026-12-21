@@ -8,8 +8,14 @@ A Telegram bot written in **Kotlin** for issuing and managing tickets for club s
   event: subscribe to the channels, repost the poster (TG channel / TG stories / Instagram stories) and
   send a screenshot in the chat. The screenshot goes to the admins for review; approved users become
   participants, rejected ones can re-submit the screenshot.
-- **Draw.** An admin rolls the winners with `/draw N` before the event; winners automatically get a
-  personal FLAT invite (QR ticket) in DM, losers get a "better luck next time" message.
+- **Ticket sales open after the draw.** While the giveaway is running the `/start` poster offers only
+  the "Участвовать в розыгрыше" button. Once the draw has been run (`/draw`), the bot considers the
+  giveaway closed: the poster switches to a "🎟 Купить билет" button and the losers get the purchase
+  link in DM. The link points at the FLAT widget of the active event
+  (`https://flat.audio/tickets/<flat_event_id>/widget`), built from the event, not hardcoded.
+- **Draw.** An admin rolls the winners with `/draw N` before the event; the winners list goes to the
+  admin (the channel is not posted to by default); each winner then gets their ticket in DM with a small
+  delay between sends.
 
 > **Free passes are currently disabled** — the bot only runs the giveaway: the "share your phone
 > number" button is gone and sending a contact no longer issues a ticket. The ticket-issuing code
