@@ -36,7 +36,9 @@ Admin only:
 - `/newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название>` — create a new active
   event; previous events are deactivated (`is_active=false`), their tickets and history are preserved
 - `/events` — list events
-- `/draw [N]` — roll N winners among approved entries (default 5) and issue their tickets
+- `/draw [N]` — roll N winners among approved entries (default 5). The winners list goes to the admin
+  who ran the command (the channel is NOT posted to by default); each winner then gets their ticket in
+  DM with a small delay between sends
 
 ## Environment variables
 
@@ -49,6 +51,8 @@ Admin only:
 | `FLAT_API_TOKEN` | Token for the FLAT.audio API |
 | `DB_URL` | JDBC URL of PostgreSQL |
 | `DB_USERNAME` / `DB_PASSWORD` | DB credentials |
+| `RAFFLE_ANNOUNCE_IN_CHANNEL` | Post the winners list to the main channel after `/draw` (default `false` - list goes to the admin only) |
+| `RAFFLE_TICKET_DELAY_MS` | Delay between ticket DMs after `/draw`, ms (default `3000`) |
 
 ## Database
 
