@@ -31,6 +31,26 @@ class RaffleService(
     fun findEntry(eventId: Long, telegramId: Long): RaffleEntryEntity? =
         raffleEntryRepository.findByEventIdAndTelegramId(eventId, telegramId)
 
+    fun listEntries(eventId: Long): List<RaffleEntryEntity> =
+        raffleEntryRepository.findAllByEventIdOrderByIdAsc(eventId)
+
+    /** Удаляет заявку по telegram_id (админ-чистка). true, если что-то удалили. */
+    @Transactional
+    fun removeEntry(eventId: Long, telegramId: Long): Boolean {
+        val deleted = raffleEntryRepository.deleteByEventIdAndTelegramId(eventId, telegramId)
+        log.info("Удаление заявки ивента #$eventId по telegram_id=$telegramId: удалено $deleted")
+        return deleted > 0
+    }
+
+    /** Удаляет заявку по @username (без @). true, если что-то удалили. */
+    @Transactional
+    fun removeEntryByUsername(eventId: Long, username: String): Boolean {
+        val normalized = username.trim().removePrefix("@")
+        val deleted = raffleEntryRepository.deleteByEventIdAndUsernameIgnoreCase(eventId, normalized)
+        log.info("Удаление заявки ивента #$eventId по username=$normalized: удалено $deleted")
+        return deleted > 0
+    }
+
     @Transactional
     fun submitEntry(
         event: EventEntity,

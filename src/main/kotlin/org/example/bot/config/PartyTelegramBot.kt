@@ -102,6 +102,8 @@ class PartyTelegramBot(
             "/newevent" -> requireAdmin(chatId, userId, username) { adminNewEvent(chatId, rest) }
             "/events" -> requireAdmin(chatId, userId, username) { adminListEvents(chatId) }
             "/draw" -> requireAdmin(chatId, userId, username) { adminDraw(chatId, rest) }
+            "/members" -> requireAdmin(chatId, userId, username) { adminMembers(chatId) }
+            "/remove" -> requireAdmin(chatId, userId, username) { adminRemove(chatId, rest) }
             else -> sendMessage(chatId, "Неизвестная команда. Смотри /help")
         }
     }
@@ -401,6 +403,77 @@ class PartyTelegramBot(
         }
     }
 
+    /** /members: список заявок активного ивента (для чистки — тут видно telegram_id). */
+    private fun adminMembers(chatId: String) {
+        val event = raffleService.activeEventOrNull()
+        if (event == null) {
+            sendMessage(chatId, "Нет активного ивента 🤷")
+            return
+        }
+
+        val entries = raffleService.listEntries(event.id!!)
+        if (entries.isEmpty()) {
+            sendMessage(chatId, "Заявок на «${event.name}» пока нет.")
+            return
+        }
+
+        val text = buildString {
+            appendLine("👥 «${event.name}» — заявок: ${entries.size}")
+            appendLine(
+                "⏳ ${entries.count { it.status == RaffleStatus.PENDING }}, " +
+                        "✅ ${entries.count { it.status == RaffleStatus.APPROVED }}, " +
+                        "❌ ${entries.count { it.status == RaffleStatus.REJECTED }}, " +
+                        "🎟 победителей: ${entries.count { it.isWinner }}"
+            )
+            appendLine()
+            entries.forEach { e ->
+                val mark = when (e.status) {
+                    RaffleStatus.APPROVED -> "✅"
+                    RaffleStatus.REJECTED -> "❌"
+                    RaffleStatus.PENDING -> "⏳"
+                }
+                val nick = e.username?.let { " @$it" } ?: ""
+                val name = e.firstName?.trim()?.takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
+                appendLine("$mark ${e.telegramId}$nick$name${if (e.isWinner) " 🎟" else ""}")
+            }
+            appendLine()
+            append("\nЧистка: /remove <telegram_id | @username>")
+        }
+        text.chunked(3800).forEach { sendMessage(chatId, it) }
+    }
+
+    /** /remove <telegram_id|@username>: удаляет заявку из активного ивента. */
+    private fun adminRemove(chatId: String, args: String) {
+        val arg = args.substringBefore(" ").trim()
+        if (arg.isEmpty()) {
+            sendMessage(chatId, "Формат: /remove <telegram_id | @username>")
+            return
+        }
+
+        val event = raffleService.activeEventOrNull()
+        if (event == null) {
+            sendMessage(chatId, "Нет активного ивента 🤷")
+            return
+        }
+
+        val removed = if (arg.startsWith("@")) {
+            raffleService.removeEntryByUsername(event.id!!, arg)
+        } else {
+            val telegramId = arg.toLongOrNull()
+            if (telegramId == null) {
+                sendMessage(chatId, "Не распознал «$arg». Укажи telegram_id (число) или @username.")
+                return
+            }
+            raffleService.removeEntry(event.id!!, telegramId)
+        }
+
+        if (removed) {
+            sendMessage(chatId, "🗑 Удалил заявку $arg из «${event.name}». Юзер сможет подать заново.")
+        } else {
+            sendMessage(chatId, "Заявки $arg в «${event.name}» нет.")
+        }
+    }
+
     private fun sendTicketToUser(telegramId: Long, eventName: String, ticketUrl: String) {
         val text = "🎉 Поздравляем! Ты выиграл бесплатный билет на «$eventName»!\n\nЖми кнопку ниже — там твой билет с QR-кодом."
         val button = InlineKeyboardButton("🎟 Открыть мой билет").apply { url = ticketUrl }
@@ -441,6 +514,8 @@ class PartyTelegramBot(
                 appendLine("/newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название> — новый ивент")
                 appendLine("/events — список ивентов")
                 appendLine("/draw [N] — разыграть N билетов (по умолчанию $DEFAULT_WINNERS)")
+                appendLine("/members — заявки активного ивента (с telegram_id)")
+                appendLine("/remove <telegram_id | @username> — удалить заявку")
             }
         }
         sendMessage(chatId, text)
