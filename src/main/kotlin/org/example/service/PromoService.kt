@@ -42,6 +42,9 @@ class PromoService(
         return knownUserService.isKnown(telegramId, u, p)
     }
 
+    /** Все telegram_id, кому бот что-либо выдавал (для служебных рассылок). */
+    fun allTelegramIds(): List<Long> = claimRepository.findAll().map { it.telegramId }.distinct()
+
     /**
      * Бесплатный билет для новичка (первый раз в боте) на активный ивент.
      */

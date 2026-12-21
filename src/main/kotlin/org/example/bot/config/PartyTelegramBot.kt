@@ -22,6 +22,7 @@ import org.telegram.telegrambots.meta.api.objects.InputFile
 import org.telegram.telegrambots.meta.api.objects.Message
 import org.telegram.telegrambots.meta.api.objects.Update
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardRemove
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -116,6 +117,7 @@ class PartyTelegramBot(
             "/newevent" -> requireAdmin(chatId, userId, username) { adminNewEvent(chatId, rest) }
             "/events" -> requireAdmin(chatId, userId, username) { adminListEvents(chatId) }
             "/draw" -> requireAdmin(chatId, userId, username) { adminDraw(chatId, rest) }
+            "/clearkb" -> requireAdmin(chatId, userId, username) { adminClearKeyboard(chatId) }
             else -> sendMessage(chatId, "Неизвестная команда. Смотри /help")
         }
     }
@@ -441,6 +443,37 @@ class PartyTelegramBot(
         }
     }
 
+    /**
+     * /clearkb: разослать всем известным юзерам ReplyKeyboardRemove — снести reply-клавиатуру
+     * «Забрать бесплатный билет», которая осталась у тех, кто получал старое приветствие.
+     */
+    private fun adminClearKeyboard(chatId: String) {
+        val ids = (raffleService.allTelegramIds() + promoService.allTelegramIds()).distinct()
+        if (ids.isEmpty()) {
+            sendMessage(chatId, "Некому чистить — известных юзеров нет.")
+            return
+        }
+        sendMessage(chatId, "🧹 Чищу клавиатуру у ${ids.size} юзеров, пара секунд...")
+        ticketSender.execute {
+            var ok = 0
+            ids.forEach { id ->
+                try {
+                    execute(
+                        SendMessage(
+                            id.toString(),
+                            "Обновил меню: старая кнопка «Забрать бесплатный билет» больше не нужна 👋\n\nБилеты и розыгрыш — по команде /start"
+                        ).apply { replyMarkup = ReplyKeyboardRemove() }
+                    )
+                    ok++
+                } catch (e: Exception) {
+                    log.warn("Не смог убрать клавиатуру у $id: ${e.message}")
+                }
+                sleepQuietly(70)
+            }
+            sendMessage(chatId, "✅ Готово: клавиатуру убрал у $ok из ${ids.size}.")
+        }
+    }
+
     private fun sleepQuietly(ms: Long) {
         try {
             Thread.sleep(ms)
@@ -489,6 +522,7 @@ class PartyTelegramBot(
                 appendLine("/newevent <flat_event_id> <flat_promocode_id> <flat_list_id> <название> — новый ивент")
                 appendLine("/events — список ивентов")
                 appendLine("/draw [N] — разыграть N билетов (по умолчанию $DEFAULT_WINNERS)")
+                appendLine("/clearkb — снести залипшую reply-кнопку «Забрать бесплатный билет» у всех")
             }
         }
         sendMessage(chatId, text)
@@ -558,23 +592,24 @@ class PartyTelegramBot(
         }
         val keyboard = InlineKeyboardMarkup(rows)
 
+        // Афишу шлём отдельным сообщением с ReplyKeyboardRemove: так у тех, кто поймал старое
+        // приветствие, сносится залипшая reply-клавиатура «Забрать бесплатный билет».
         try {
             val posterResource = ClassPathResource("afisha.jpg")
             if (posterResource.exists()) {
-                val sendPhoto = SendPhoto().apply {
-                    this.chatId = chatId
-                    this.photo = InputFile(posterResource.inputStream, "afisha.jpg")
-                    this.caption = caption
-                    this.parseMode = "Markdown"
-                    this.replyMarkup = keyboard
-                }
-                execute(sendPhoto)
-                return
+                execute(
+                    SendPhoto().apply {
+                        this.chatId = chatId
+                        this.photo = InputFile(posterResource.inputStream, "afisha.jpg")
+                        this.replyMarkup = ReplyKeyboardRemove()
+                    }
+                )
             }
         } catch (e: Exception) {
-            log.warn("Не удалось отправить картинку афиши, отправляем обычный текст: ${e.message}")
+            log.warn("Не удалось отправить картинку афиши: ${e.message}")
         }
 
+        // Текст с inline-кнопкой — отдельным сообщением (под полем ввода он ничего не создаёт).
         execute(SendMessage(chatId, caption).apply {
             parseMode = "Markdown"
             replyMarkup = keyboard
@@ -682,8 +717,13 @@ class PartyTelegramBot(
         }
     }
 
+    /** Любое сообщение бота заодно сносит залипшую reply-клавиатуру. */
     private fun sendMessage(chatId: String, text: String) {
-        execute(SendMessage(chatId, text))
+        execute(
+            SendMessage(chatId, text).apply {
+                replyMarkup = ReplyKeyboardRemove()
+            }
+        )
     }
 
     companion object {
