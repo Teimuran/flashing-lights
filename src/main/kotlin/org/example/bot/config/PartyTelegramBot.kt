@@ -4,6 +4,7 @@ import org.example.entity.EventEntity
 import org.example.entity.RaffleEntryEntity
 import org.example.entity.RaffleStatus
 import org.example.service.AdminService
+import org.example.service.KnownUserService
 import org.example.service.PromoService
 import org.example.service.RaffleService
 import jakarta.annotation.PreDestroy
@@ -16,6 +17,7 @@ import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery
 import org.telegram.telegrambots.meta.api.methods.groupadministration.GetChatMember
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage
 import org.telegram.telegrambots.meta.api.methods.send.SendPhoto
+import org.telegram.telegrambots.meta.api.methods.send.SendVideo
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageCaption
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery
 import org.telegram.telegrambots.meta.api.objects.InputFile
@@ -24,6 +26,7 @@ import org.telegram.telegrambots.meta.api.objects.Update
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardRemove
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -34,9 +37,11 @@ class PartyTelegramBot(
     @Value("\${bot.channels}") private val channelsRaw: String,
     @Value("\${raffle.announce-in-channel:false}") private val announceInChannel: Boolean,
     @Value("\${raffle.ticket-delay-ms:3000}") private val ticketDelayMs: Long,
+    @Value("\${app.broadcast.video-path:/data/promo.mp4}") private val broadcastVideoPath: String,
     private val promoService: PromoService,
     private val adminService: AdminService,
-    private val raffleService: RaffleService
+    private val raffleService: RaffleService,
+    private val knownUserService: KnownUserService
 ) : TelegramLongPollingBot(botToken) {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -46,9 +51,15 @@ class PartyTelegramBot(
         Thread(r, "ticket-sender").apply { isDaemon = true }
     }
 
+    /** Массовая рассылка /broadcast — своим потоком, чтобы не тормозить билеты и апдейты. */
+    private val broadcastSender: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "broadcast-sender").apply { isDaemon = true }
+    }
+
     @PreDestroy
-    fun shutdownTicketSender() {
+    fun shutdownSenders() {
         ticketSender.shutdownNow()
+        broadcastSender.shutdownNow()
     }
 
     /** Каналы, подписку на которые проверяем. Первый — основной (туда постим итоги розыгрыша). */
@@ -118,6 +129,7 @@ class PartyTelegramBot(
             "/events" -> requireAdmin(chatId, userId, username) { adminListEvents(chatId) }
             "/draw" -> requireAdmin(chatId, userId, username) { adminDraw(chatId, rest) }
             "/clearkb" -> requireAdmin(chatId, userId, username) { adminClearKeyboard(chatId) }
+            "/broadcast", "/rassylka" -> requireAdmin(chatId, userId, username) { adminBroadcast(chatId, rest) }
             else -> sendMessage(chatId, "Неизвестная команда. Смотри /help")
         }
     }
@@ -275,6 +287,19 @@ class PartyTelegramBot(
                     return
                 }
                 reviewEntry(cb, entryId, userId, approve)
+            }
+
+            data == CB_BC_GO || data == CB_BC_CANCEL -> {
+                if (!adminService.isAdmin(userId, cb.from.userName)) {
+                    answerCallback(cb.id, "⛔ Нет доступа")
+                    return
+                }
+                if (data == CB_BC_GO) {
+                    answerCallback(cb.id, "Запускаю 📣")
+                    runBroadcast(cb.from.id.toString(), cb.from.id)
+                } else {
+                    answerCallback(cb.id, "Ок, отменил")
+                }
             }
 
             else -> answerCallback(cb.id, null)
@@ -480,6 +505,155 @@ class PartyTelegramBot(
         }
     }
 
+    // ------------------------------------------------------------------
+    // Рассылка «видео + текст + кнопка»
+    // ------------------------------------------------------------------
+
+    /**
+     * /broadcast — рассылка видео с подписью и кнопкой всем, кому бот может написать.
+     * `/broadcast test` — превью только себе.
+     */
+    private fun adminBroadcast(chatId: String, args: String) {
+        val event = raffleService.activeEventOrNull()
+
+        if (args.trim().lowercase() in listOf("test", "тест", "dry")) {
+            sendMessage(chatId, "👀 Превью рассылки — уйдёт только тебе:")
+            try {
+                sendBroadcastMessage(chatId, BROADCAST_TEXT, null, event)
+            } catch (e: Exception) {
+                sendMessage(
+                    chatId,
+                    "❌ Превью не ушло: ${e.message}\n\nВидео ищу в $broadcastVideoPath, иначе в src/main/resources/promo.mp4"
+                )
+            }
+            return
+        }
+
+        val recipients = broadcastRecipients()
+        if (recipients.isEmpty()) {
+            sendMessage(chatId, "Рассылать некому: ни одного числового telegram_id не знаю.")
+            return
+        }
+
+        val text = buildString {
+            appendLine("📣 Рассылка уйдёт ${recipients.size} юзерам.")
+            if (event != null) appendLine("Кнопка «Купить билет» ведёт на: ${buyTicketUrl(event)}")
+            val noId = knownUserService.countWithoutTelegramId()
+            if (noId > 0) {
+                appendLine("⚠️ Ещё $noId известных из known_users — без числового id: Telegram не даёт написать им по @username.")
+            }
+            appendLine()
+            append("Отправляем? Сначала можно посмотреть, как выглядит: /broadcast test")
+        }
+        execute(
+            SendMessage(chatId, text).apply {
+                replyMarkup = InlineKeyboardMarkup(
+                    listOf(
+                        listOf(
+                            InlineKeyboardButton("✅ Отправить ${recipients.size}").apply { callbackData = CB_BC_GO },
+                            InlineKeyboardButton("❌ Отмена").apply { callbackData = CB_BC_CANCEL }
+                        )
+                    )
+                )
+            }
+        )
+    }
+
+    /**
+     * Фоновая рассылка. Первый рендер уходит админу и даёт file_id — дальше Telegram отдаёт
+     * то же видео по id, без 300 повторных загрузок файла.
+     */
+    private fun runBroadcast(chatId: String, adminId: Long) {
+        val event = raffleService.activeEventOrNull()
+        if (resolveBroadcastVideo() == null) {
+            sendMessage(
+                chatId,
+                "❌ Видео не нашёл. Положи файл в $broadcastVideoPath (или в src/main/resources/promo.mp4) и повтори."
+            )
+            return
+        }
+
+        sendMessage(chatId, "📣 Рассылаю… Отчёт пришлю, как закончу.")
+        broadcastSender.execute {
+            val recipients = broadcastRecipients().filter { it != adminId }
+
+            val fileId = try {
+                sendBroadcastMessage(adminId.toString(), BROADCAST_TEXT, null, event)?.video?.fileId
+            } catch (e: Exception) {
+                log.warn("Рассылка: видео админу не ушло: ${e.message}")
+                null
+            }
+            if (fileId == null) {
+                sendMessage(chatId, "❌ Видео не ушло даже тебе — рассылку остановил, никому не отправил.")
+                return@execute
+            }
+
+            var ok = 1
+            var failed = 0
+            recipients.forEach { id ->
+                try {
+                    sendBroadcastMessage(id.toString(), BROADCAST_TEXT, fileId, event)
+                    ok++
+                } catch (e: Exception) {
+                    failed++
+                    log.warn("Рассылка: не дошло до $id: ${e.message}")
+                }
+                sleepQuietly(BROADCAST_DELAY_MS)
+            }
+            log.info("Рассылка завершена: доставлено $ok, ошибок $failed, получателей ${recipients.size}")
+            sendMessage(chatId, "✅ Рассылка завершена: доставлено $ok, не дошло $failed (всего ${recipients.size + 1}).")
+        }
+    }
+
+    /** Все, кому бот может написать: участники розыгрыша + известные + те, кто получал билет. */
+    private fun broadcastRecipients(): List<Long> =
+        (raffleService.allTelegramIds() +
+                promoService.allTelegramIds() +
+                knownUserService.allTelegramIds())
+            .filter { it > 0 }
+            .distinct()
+
+    /** Видео рассылки: сначала файл с диска, потом ресурс из jar. */
+    private fun resolveBroadcastVideo(): InputFile? {
+        val file = File(broadcastVideoPath)
+        if (file.isFile) return InputFile(file)
+        val resource = ClassPathResource("promo.mp4")
+        return if (resource.exists()) InputFile(resource.inputStream, "promo.mp4") else null
+    }
+
+    /** Отправляет видео с подписью и кнопкой; с готовым [videoFileId] — без повторной загрузки файла. */
+    private fun sendBroadcastMessage(
+        chatId: String,
+        caption: String,
+        videoFileId: String?,
+        event: EventEntity?
+    ): Message? {
+        val video = videoFileId?.let { InputFile(it) }
+            ?: resolveBroadcastVideo()
+            ?: throw IllegalStateException("видео не найдено")
+        val markup = event?.let {
+            InlineKeyboardMarkup(
+                listOf(listOf(InlineKeyboardButton("🎟 Купить билет").apply { url = buyTicketUrl(it) }))
+            )
+        }
+        try {
+            return execute(
+                SendVideo().apply {
+                    this.chatId = chatId
+                    this.video = video
+                    this.caption = caption
+                    if (markup != null) this.replyMarkup = markup
+                }
+            )
+        } finally {
+            try {
+                video.newMediaStream?.close()
+            } catch (e: Exception) {
+                log.warn("Не смог закрыть поток видео: ${e.message}")
+            }
+        }
+    }
+
     private fun sleepQuietly(ms: Long) {
         try {
             Thread.sleep(ms)
@@ -529,6 +703,7 @@ class PartyTelegramBot(
                 appendLine("/events — список ивентов")
                 appendLine("/draw [N] — разыграть N билетов (по умолчанию $DEFAULT_WINNERS)")
                 appendLine("/clearkb — снести залипшую reply-кнопку «Забрать бесплатный билет» у всех")
+                appendLine("/broadcast [test] — рассылка: видео + текст + кнопка (test — превью себе)")
             }
         }
         sendMessage(chatId, text)
@@ -735,6 +910,15 @@ class PartyTelegramBot(
     companion object {
         private const val CB_JOIN = "join_raffle"
         private const val CB_PREFIX = "raffle:"
+        private const val CB_BC_GO = "broadcast:go"
+        private const val CB_BC_CANCEL = "broadcast:cancel"
         private const val DEFAULT_WINNERS = 5
+
+        /** Пауза между сообщениями массовой рассылки, мс. */
+        private const val BROADCAST_DELAY_MS = 70L
+
+        /** Текст рассылки /broadcast. Правится здесь и уезжает с пересборкой. */
+        private const val BROADCAST_TEXT =
+            "привет, уже завтра повышаем цены на билеты на новогоднюю тусу, быстрее покупай билеты по промику своего любимого артиста!!!\n\n(в видео гайд как пользоваться промокодом)"
     }
 }

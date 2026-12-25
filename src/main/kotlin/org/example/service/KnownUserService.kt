@@ -39,6 +39,12 @@ class KnownUserService(
         return true
     }
 
+    /** Числовые telegram_id известных юзеров — кому бот может написать (для рассылок). */
+    fun allTelegramIds(): List<Long> = knownUserRepository.findDistinctTelegramIds()
+
+    /** Сколько известных юзеров восстановлено без числового id (по @username бот писать не умеет). */
+    fun countWithoutTelegramId(): Long = knownUserRepository.countByTelegramIdIsNull()
+
     private fun normalizeUsername(raw: String?): String? {
         if (raw == null) return null
         val v = raw.trim().removePrefix("@").lowercase()
