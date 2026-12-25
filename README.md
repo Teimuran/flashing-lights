@@ -48,6 +48,11 @@ Admin only:
   DM with a small delay between sends
 - `/clearkb` — send `ReplyKeyboardRemove` to every known user, wiping the stale "получить бесплатный
   билет" reply keyboard that the old welcome message left under the input field of their clients
+- `/broadcast [test]` (alias `/rassylka`) — mass-send the video with a caption and a "🎟 Купить билет"
+  button to everyone the bot can DM (raffle participants + known users with a numeric id + past ticket
+  holders). Asks for confirmation with inline buttons first; `test` sends the preview to the admin only.
+  The first send goes to the admin and yields a `file_id`, the rest are re-sent by that id, so the file
+  is uploaded once instead of once per recipient
 
 ## Environment variables
 
@@ -62,6 +67,7 @@ Admin only:
 | `DB_USERNAME` / `DB_PASSWORD` | DB credentials |
 | `RAFFLE_ANNOUNCE_IN_CHANNEL` | Post the winners list to the main channel after `/draw` (default `false` - list goes to the admin only) |
 | `RAFFLE_TICKET_DELAY_MS` | Delay between ticket DMs after `/draw`, ms (default `3000`) |
+| `BROADCAST_VIDEO_PATH` | Video used by `/broadcast` (default `/data/promo.mp4`); if the file is absent, the `promo.mp4` classpath resource is used |
 
 ## Database
 
@@ -90,6 +96,27 @@ services:
 ```
 
 The importer is idempotent: re-running never duplicates rows.
+
+### Broadcast video
+
+`/broadcast` looks for the video in this order: the file at `BROADCAST_VIDEO_PATH` (default
+`/data/promo.mp4`), then the classpath resource `src/main/resources/promo.mp4` - drop the file there and
+it ships inside the jar, so there is nothing to mount and it survives container re-creates. Telegram
+accepts bot uploads up to 50 MB; a bigger video must be re-encoded first.
+
+The caption is `BROADCAST_TEXT` in `PartyTelegramBot.kt` (edited in code, ships with a rebuild); the
+button is the same FLAT widget URL as the `/start` poster.
+
+Mounted-video route (keeps the binary out of the repo) - add to `docker-compose.override.yml`:
+
+```yaml
+services:
+  bot:
+    environment:
+      - BROADCAST_VIDEO_PATH=/data/promo.mp4
+    volumes:
+      - ./promo.mp4:/data/promo.mp4:ro
+```
 
 ## How to Run
 
