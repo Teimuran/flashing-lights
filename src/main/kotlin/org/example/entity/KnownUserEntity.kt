@@ -20,7 +20,7 @@ class KnownUserEntity(
     val id: Long? = null,
 
     @Column(name = "telegram_id")
-    val telegramId: Long? = null,
+    var telegramId: Long? = null,
 
     /** Нормализованный username: без @, в lowercase. */
     @Column(name = "username")

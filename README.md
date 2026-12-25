@@ -54,6 +54,12 @@ Admin only:
   The first send goes to the admin and yields a `file_id`, the rest are re-sent by that id, so the file
   is uploaded once instead of once per recipient
 
+- **Audience is persisted.** Every incoming update upserts a `bot_users` row (telegram_id + last
+  username/first name, migration `V5`), so the broadcast audience survives a database wipe and grows
+  with every new contact. When somebody restored from FLAT by `@username` writes to the bot again, the
+  real telegram_id is linked onto their `known_users` row - Telegram never lets a bot resolve a
+  username into an id, so this backfill is the only way such a row becomes reachable again
+
 ## Environment variables
 
 | Variable | Purpose |

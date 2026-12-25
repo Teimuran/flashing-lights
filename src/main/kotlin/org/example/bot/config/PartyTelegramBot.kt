@@ -4,6 +4,7 @@ import org.example.entity.EventEntity
 import org.example.entity.RaffleEntryEntity
 import org.example.entity.RaffleStatus
 import org.example.service.AdminService
+import org.example.service.BotUserService
 import org.example.service.KnownUserService
 import org.example.service.PromoService
 import org.example.service.RaffleService
@@ -41,7 +42,8 @@ class PartyTelegramBot(
     private val promoService: PromoService,
     private val adminService: AdminService,
     private val raffleService: RaffleService,
-    private val knownUserService: KnownUserService
+    private val knownUserService: KnownUserService,
+    private val botUserService: BotUserService
 ) : TelegramLongPollingBot(botToken) {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -91,6 +93,7 @@ class PartyTelegramBot(
         val chatId = message.chatId.toString()
         val userId = from.id
         adminService.touch(userId, from.userName)
+        botUserService.touch(userId, from.userName, from.firstName)
 
         if (message.hasText()) {
             val text = message.text.trim()
@@ -268,6 +271,7 @@ class PartyTelegramBot(
         val data = cb.data ?: return
         val userId = cb.from.id
         adminService.touch(userId, cb.from.userName)
+        botUserService.touch(userId, cb.from.userName, cb.from.firstName)
 
         when {
             data == CB_JOIN -> {
@@ -605,11 +609,12 @@ class PartyTelegramBot(
         }
     }
 
-    /** Все, кому бот может написать: участники розыгрыша + известные + те, кто получал билет. */
+    /** Все, кому бот может написать: участники розыгрыша + известные + те, кто получал билет + все, кто писал боту. */
     private fun broadcastRecipients(): List<Long> =
         (raffleService.allTelegramIds() +
                 promoService.allTelegramIds() +
-                knownUserService.allTelegramIds())
+                knownUserService.allTelegramIds() +
+                botUserService.allTelegramIds())
             .filter { it > 0 }
             .distinct()
 
