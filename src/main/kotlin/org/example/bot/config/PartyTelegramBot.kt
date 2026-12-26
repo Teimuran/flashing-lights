@@ -4,6 +4,7 @@ import org.example.entity.EventEntity
 import org.example.entity.RaffleEntryEntity
 import org.example.entity.RaffleStatus
 import org.example.service.AdminService
+import org.example.service.AppSettingService
 import org.example.service.BotUserService
 import org.example.service.KnownUserService
 import org.example.service.PromoService
@@ -19,6 +20,7 @@ import org.telegram.telegrambots.meta.api.methods.groupadministration.GetChatMem
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage
 import org.telegram.telegrambots.meta.api.methods.send.SendPhoto
 import org.telegram.telegrambots.meta.api.methods.send.SendVideo
+import org.telegram.telegrambots.meta.api.methods.send.SendVideoNote
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageCaption
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery
 import org.telegram.telegrambots.meta.api.objects.InputFile
@@ -43,7 +45,8 @@ class PartyTelegramBot(
     private val adminService: AdminService,
     private val raffleService: RaffleService,
     private val knownUserService: KnownUserService,
-    private val botUserService: BotUserService
+    private val botUserService: BotUserService,
+    private val appSettingService: AppSettingService
 ) : TelegramLongPollingBot(botToken) {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -114,6 +117,11 @@ class PartyTelegramBot(
 
         if (message.hasPhoto()) {
             handleRaffleScreenshot(chatId, userId, from.userName, from.firstName, message)
+            return
+        }
+
+        if (message.hasVideoNote()) {
+            handleVideoNote(message)
             return
         }
     }
@@ -293,16 +301,15 @@ class PartyTelegramBot(
                 reviewEntry(cb, entryId, userId, approve)
             }
 
-            data == CB_BC_GO || data == CB_BC_CANCEL -> {
+            data == CB_BC_GO || data == CB_BC_GO_CIRCLE || data == CB_BC_CANCEL -> {
                 if (!adminService.isAdmin(userId, cb.from.userName)) {
                     answerCallback(cb.id, "⛔ Нет доступа")
                     return
                 }
-                if (data == CB_BC_GO) {
-                    answerCallback(cb.id, "Запускаю 📣")
-                    runBroadcast(cb.from.id.toString(), cb.from.id)
-                } else {
-                    answerCallback(cb.id, "Ок, отменил")
+                answerCallback(cb.id, if (data == CB_BC_CANCEL) "Ок, отменил" else "Запускаю 📣")
+                when (data) {
+                    CB_BC_GO -> runBroadcast(cb.from.id.toString(), cb.from.id)
+                    CB_BC_GO_CIRCLE -> runCircleBroadcast(cb.from.id.toString(), cb.from.id)
                 }
             }
 
@@ -509,6 +516,34 @@ class PartyTelegramBot(
         }
     }
 
+    /**
+     * Админ прислал кружок (видеосообщение) — запоминаем file_id, чтобы /broadcast circle
+     * мог разослать его дальше по id, без повторной загрузки файла.
+     */
+    private fun handleVideoNote(message: Message) {
+        val from = message.from ?: return
+        val chatId = message.chatId.toString()
+        if (!adminService.isAdmin(from.id, from.userName)) {
+            log.info("Кружок от ${from.id} проигнорирован (не админ)")
+            return
+        }
+
+        val note = message.videoNote
+        val fileId = note?.fileId
+        if (fileId == null) {
+            sendMessage(chatId, "Кружок пришёл без file_id, попробуй прислать ещё раз.")
+            return
+        }
+
+        appSettingService.set(AppSettingService.CIRCLE_FILE_ID, fileId)
+        sendMessage(
+            chatId,
+            "🎥 Кружок сохранён (длительность ${note.duration ?: "?"} с, ${note.length ?: "?"} px).\n\n" +
+                    "file_id:\n$fileId\n\n" +
+                    "Рассылка кружком: /broadcast circle (превью — /broadcast circle test)"
+        )
+    }
+
     // ------------------------------------------------------------------
     // Рассылка «видео + текст + кнопка»
     // ------------------------------------------------------------------
@@ -519,8 +554,33 @@ class PartyTelegramBot(
      */
     private fun adminBroadcast(chatId: String, args: String) {
         val event = raffleService.activeEventOrNull()
+        val parts = args.trim().lowercase().split(" ").filter { it.isNotEmpty() }
+        val circle = parts.any { it.startsWith("circle") || it.startsWith("кружок") }
+        val test = parts.any { it in listOf("test", "тест", "dry") }
 
-        if (args.trim().lowercase() in listOf("test", "тест", "dry")) {
+        if (circle) {
+            val circleFileId = appSettingService.get(AppSettingService.CIRCLE_FILE_ID)
+            if (circleFileId == null) {
+                sendMessage(
+                    chatId,
+                    "Кружка пока нет: пришли боту видеосообщение (кружок) — запомню его file_id и смогу рассылать."
+                )
+                return
+            }
+            if (test) {
+                sendMessage(chatId, "👀 Превью рассылки кружком — уйдёт только тебе:")
+                try {
+                    sendCirclePair(chatId, circleFileId, event)
+                } catch (e: Exception) {
+                    sendMessage(chatId, "❌ Кружок не ушёл: ${e.message}")
+                }
+                return
+            }
+            askBroadcastConfirm(chatId, "кружок", broadcastRecipients().size, CB_BC_GO_CIRCLE, event)
+            return
+        }
+
+        if (test) {
             sendMessage(chatId, "👀 Превью рассылки — уйдёт только тебе:")
             try {
                 sendBroadcastMessage(chatId, BROADCAST_TEXT, null, event)
@@ -533,28 +593,37 @@ class PartyTelegramBot(
             return
         }
 
-        val recipients = broadcastRecipients()
-        if (recipients.isEmpty()) {
+        askBroadcastConfirm(chatId, "видео", broadcastRecipients().size, CB_BC_GO, event)
+    }
+
+    /** Подтверждение рассылки: что уйдёт, скольким и куда ведёт кнопка. */
+    private fun askBroadcastConfirm(
+        chatId: String,
+        what: String,
+        count: Int,
+        goCallback: String,
+        event: EventEntity?
+    ) {
+        if (count == 0) {
             sendMessage(chatId, "Рассылать некому: ни одного числового telegram_id не знаю.")
             return
         }
-
         val text = buildString {
-            appendLine("📣 Рассылка уйдёт ${recipients.size} юзерам.")
+            appendLine("📣 Рассылка ($what) уйдёт $count юзерам.")
             if (event != null) appendLine("Кнопка «Купить билет» ведёт на: ${buyTicketUrl(event)}")
             val noId = knownUserService.countWithoutTelegramId()
             if (noId > 0) {
                 appendLine("⚠️ Ещё $noId известных из known_users — без числового id: Telegram не даёт написать им по @username.")
             }
             appendLine()
-            append("Отправляем? Сначала можно посмотреть, как выглядит: /broadcast test")
+            append("Отправляем? Посмотреть, как выглядит: /broadcast test или /broadcast circle test")
         }
         execute(
             SendMessage(chatId, text).apply {
                 replyMarkup = InlineKeyboardMarkup(
                     listOf(
                         listOf(
-                            InlineKeyboardButton("✅ Отправить ${recipients.size}").apply { callbackData = CB_BC_GO },
+                            InlineKeyboardButton("✅ Отправить $count").apply { callbackData = goCallback },
                             InlineKeyboardButton("❌ Отмена").apply { callbackData = CB_BC_CANCEL }
                         )
                     )
@@ -607,6 +676,67 @@ class PartyTelegramBot(
             log.info("Рассылка завершена: доставлено $ok, ошибок $failed, получателей ${recipients.size}")
             sendMessage(chatId, "✅ Рассылка завершена: доставлено $ok, не дошло $failed (всего ${recipients.size + 1}).")
         }
+    }
+
+    /**
+     * Фоновая рассылка кружком: сам кружок по file_id + текст с кнопкой вторым сообщением
+     * (у video note нет подписи и нельзя повесить кнопку).
+     */
+    private fun runCircleBroadcast(chatId: String, adminId: Long) {
+        val circleFileId = appSettingService.get(AppSettingService.CIRCLE_FILE_ID)
+        if (circleFileId == null) {
+            sendMessage(chatId, "Кружок не сохранён — пришли боту видеосообщение и повтори.")
+            return
+        }
+        val event = raffleService.activeEventOrNull()
+
+        sendMessage(chatId, "📣 Рассылаю кружок… Отчёт пришлю, как закончу.")
+        broadcastSender.execute {
+            val recipients = broadcastRecipients().filter { it != adminId }
+
+            try {
+                sendCirclePair(adminId.toString(), circleFileId, event)
+            } catch (e: Exception) {
+                log.warn("Рассылка кружка: админу не ушло: ${e.message}")
+                sendMessage(chatId, "❌ Кружок не ушёл даже тебе (${e.message}) — рассылку остановил.")
+                return@execute
+            }
+
+            var ok = 1
+            var failed = 0
+            recipients.forEach { id ->
+                try {
+                    sendCirclePair(id.toString(), circleFileId, event)
+                    ok++
+                } catch (e: Exception) {
+                    failed++
+                    log.warn("Рассылка кружка: не дошло до $id: ${e.message}")
+                }
+                sleepQuietly(BROADCAST_DELAY_MS)
+            }
+            log.info("Рассылка кружка завершена: доставлено $ok, ошибок $failed")
+            sendMessage(chatId, "✅ Кружок разослан: доставлено $ok, не дошло $failed (всего ${recipients.size + 1}).")
+        }
+    }
+
+    /** Кружок по file_id + отдельным сообщением текст с кнопкой «Купить билет». */
+    private fun sendCirclePair(chatId: String, circleFileId: String, event: EventEntity?) {
+        execute(
+            SendVideoNote().apply {
+                this.chatId = chatId
+                this.videoNote = InputFile(circleFileId)
+            }
+        )
+        val markup = event?.let {
+            InlineKeyboardMarkup(
+                listOf(listOf(InlineKeyboardButton("🎟 Купить билет").apply { url = buyTicketUrl(it) }))
+            )
+        }
+        execute(
+            SendMessage(chatId, BROADCAST_TEXT).apply {
+                if (markup != null) this.replyMarkup = markup
+            }
+        )
     }
 
     /** Все, кому бот может написать: участники розыгрыша + известные + те, кто получал билет + все, кто писал боту. */
@@ -709,6 +839,8 @@ class PartyTelegramBot(
                 appendLine("/draw [N] — разыграть N билетов (по умолчанию $DEFAULT_WINNERS)")
                 appendLine("/clearkb — снести залипшую reply-кнопку «Забрать бесплатный билет» у всех")
                 appendLine("/broadcast [test] — рассылка: видео + текст + кнопка (test — превью себе)")
+                appendLine("/broadcast circle [test] — та же рассылка кружком (текст с кнопкой идёт вторым сообщением)")
+                appendLine("— пришли боту видеосообщение (кружок), чтобы задать его для рассылки")
             }
         }
         sendMessage(chatId, text)
@@ -916,6 +1048,7 @@ class PartyTelegramBot(
         private const val CB_JOIN = "join_raffle"
         private const val CB_PREFIX = "raffle:"
         private const val CB_BC_GO = "broadcast:go"
+        private const val CB_BC_GO_CIRCLE = "broadcast:go:circle"
         private const val CB_BC_CANCEL = "broadcast:cancel"
         private const val DEFAULT_WINNERS = 5
 

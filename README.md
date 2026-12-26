@@ -54,6 +54,11 @@ Admin only:
   The first send goes to the admin and yields a `file_id`, the rest are re-sent by that id, so the file
   is uploaded once instead of once per recipient
 
+- `/broadcast circle [test]` — the same broadcast, but as a video note ("кружок"). Send the bot a video
+  note once (`sendVideoNote`) and it stores the `file_id` in `app_settings`; the circle goes out first and
+  the caption with the "🎟 Купить билет" button follows as a second message, because a video note has no
+  caption and cannot carry a keyboard
+
 - **Audience is persisted.** Every incoming update upserts a `bot_users` row (telegram_id + last
   username/first name, migration `V5`), so the broadcast audience survives a database wipe and grows
   with every new contact. When somebody restored from FLAT by `@username` writes to the bot again, the
@@ -122,6 +127,19 @@ services:
       - BROADCAST_VIDEO_PATH=/data/promo.mp4
     volumes:
       - ./promo.mp4:/data/promo.mp4:ro
+```
+
+### Broadcast circle (video note)
+
+Record a round video in the chat with the bot and send it: the bot stores its `file_id` (table
+`app_settings`, key `broadcast.video_note_file_id`) and replies with the id. `/broadcast circle` then
+sends that circle to everyone, `/broadcast circle test` previews it to the admin.
+
+Telegram accepts only a **square** MPEG4 (H.264, `yuv420p`), up to 60 s, and never by URL - so record
+the circle square, or crop an existing video:
+
+```bash
+ffmpeg -i promo.mp4 -vf "crop='min(iw,ih)':'min(iw,ih)',scale=640:640,format=yuv420p" -c:v libx264 -crf 23 -an -movflags +faststart circle.mp4
 ```
 
 ## How to Run
